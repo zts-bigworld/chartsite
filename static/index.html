@@ -1,0 +1,116 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>图表 · 观察清单</title><link rel="stylesheet" href="/static/style.css?v=30"></head>
+<body class="tv-workspace">
+<header id="topToolbar" class="tv-topbar" aria-label="图表工具栏">
+ <button id="symbolTrigger" class="tv-top-button symbol-trigger" title="搜索品种"><span id="symbolShort">XAUUSD</span><span data-icon="search"></span></button>
+ <button id="compareTrigger" class="tv-top-button icon-button" title="对比或叠加商品" aria-label="对比或叠加商品" data-icon="plusCircle"></button>
+ <div class="tv-separator"></div><div id="intervals" class="seg"></div><div class="tv-separator"></div>
+ <button id="candleStyleTrigger" class="tv-top-button icon-button" title="K线样式" aria-label="K线样式" data-icon="candles"></button>
+ <button id="indicatorsTrigger" class="tv-top-button" title="管理指标" aria-expanded="false" aria-controls="indicatorMenu"><span data-icon="indicator"></span><span>指标</span></button>
+ <button id="alertTrigger" class="tv-top-button" title="警报"><span data-icon="alert"></span><span>警报</span></button>
+ <button id="replayTrigger" class="tv-top-button" title="回放"><span data-icon="replay"></span><span>回放</span></button>
+ <div class="tv-separator"></div>
+ <button id="undoDrawing" class="tv-top-button icon-button" title="撤销 (Ctrl+Z)" aria-label="撤销" data-icon="undo"></button>
+ <button id="redoDrawing" class="tv-top-button icon-button" title="重做 (Ctrl+Y)" aria-label="重做" data-icon="redo"></button>
+ <div class="tv-separator"></div>
+ <button id="screenerTrigger" class="tv-top-button" title="选股器 (Alt+S)" aria-label="选股器"><span data-icon="screener"></span><span>选股器</span></button>
+ <button id="newsTrigger" class="tv-top-button" title="新闻" aria-label="新闻"><span data-icon="news"></span><span>新闻</span></button>
+ <button id="quantHubTrigger" class="tv-top-button" title="量化与分析中心 (Alt+Q)" aria-label="量化与分析中心"><span data-icon="quantHub"></span><span>量化</span></button>
+ <button id="layoutTrigger" class="tv-top-button icon-button" title="多图分屏布局" aria-label="多图分屏布局" aria-expanded="false" data-icon="layoutGrid"></button>
+ <button id="zenTrigger" class="tv-top-button icon-button" title="专注看盘模式 (Alt+Z)" aria-label="专注看盘模式" aria-pressed="false" data-icon="zen"></button>
+ <button id="chartSettingsTrigger" class="tv-top-button icon-button" title="图表设置" aria-label="图表设置" data-icon="settings"></button>
+ <button id="snapshotTrigger" class="tv-top-button icon-button" title="拍照/快照" aria-label="拍照/快照" data-icon="camera"></button>
+ <div class="spacer"></div><span id="status" class="status">加载中</span>
+ <a class="global-link" href="/global">全球图表<span data-icon="external"></span></a>
+ <button id="watchlistToggle" class="tv-top-button icon-button" title="折叠 / 展开观察清单" aria-label="折叠 / 展开观察清单" aria-expanded="true" data-icon="sidebar"></button>
+</header>
+<div id="workspaceGrid">
+ <aside id="leftDrawingBar" aria-label="画线工具"><div id="tools"></div><span class="drawing-bar-foot" data-icon="crosshair"></span></aside>
+ <section id="chartWorkspace">
+  <main id="chartStage">
+   <div id="chart"></div>
+   <div id="chartWatermark" class="chart-watermark" aria-hidden="true" hidden><div id="watermarkTitle" class="watermark-title"></div><div id="watermarkDescription" class="watermark-description"></div></div>
+   <div id="chartHeaderOverlay">
+    <div class="chart-symbol-row"><button id="legendCollapseBtn" class="tv-legend-collapse-btn" title="折叠图例" aria-expanded="true" aria-label="折叠/展开图例"></button><span id="chartBadge" class="chart-badge">AU</span><span id="chartTitle"></span><span id="ohlc" class="ohlc"></span></div>
+    <div id="mtfStrip" class="tv-mtf-strip" aria-label="多周期共振状态" hidden></div>
+    <div id="indicatorLegend" class="tv-ind-legend" aria-label="主图指标图例" hidden></div>
+    <div id="compareLegend"></div>
+   </div>
+   <div id="chartBottomStamp" class="chart-bottom-stamp" aria-hidden="true" hidden><div id="stampSymbol"></div><div id="stampTime"></div></div>
+  </main>
+  <section id="newsDrawer" class="tv-news-drawer" aria-label="新闻与财经日历" hidden></section>
+  <section id="screenerDrawer" class="tv-screener-drawer" aria-label="股票指标筛选器" hidden></section>
+  <footer id="chartBottomBar"><button type="button" id="bottomNewsBtn" class="tv-bottom-news-btn"><span class="tv-live-dot"></span><span>实时 · 新闻</span></button><button type="button" id="bottomScreenerBtn" class="tv-bottom-screener-btn" title="选股器 (Alt+S)"><span data-icon="screener"></span><span>选股器</span></button><div id="rangeButtons"></div><span id="meta" class="sr-only"></span><div class="spacer"></div><button type="button" id="workspaceClock" class="tv-tz-trigger" aria-haspopup="listbox" aria-expanded="false"></button><span id="catalogCount"></span></footer>
+ </section>
+ <aside id="watchlistPanel" aria-label="观察清单"></aside>
+</div>
+<div hidden><select id="market"></select><input id="symbolSearch"><select id="symbol"></select></div>
+<div id="candleStyleMenu" class="workspace-popover" hidden></div>
+<div id="indicatorMenu" class="workspace-popover" role="region" aria-label="图表指标" hidden></div>
+<div id="timezonePopover" class="tv-tz-popover" hidden>
+  <div class="tv-tz-search-wrap"><input id="tzSearch" type="search" class="tv-tz-search" placeholder="搜索城市或时区…" autocomplete="off" aria-label="搜索时区"></div>
+  <div id="tzList" class="tv-tz-list" role="listbox" aria-label="时区列表"></div>
+</div>
+<div id="intervalPopover" class="iv-popover" hidden>
+  <div id="presetIntervals"></div><div class="iv-pop-title">自定义周期</div>
+  <form id="customIvForm" class="iv-pop-form">
+    <input id="customIvCount" type="number" min="1" max="1440" step="1" value="6" aria-label="周期数量">
+    <select id="customIvUnit" aria-label="周期单位">
+      <option value="m">分钟 (m)</option>
+      <option value="h" selected>小时 (h)</option>
+      <option value="d">天 (d)</option>
+      <option value="w">周 (w)</option>
+      <option value="M">月 (M)</option>
+      <option value="y">年 (y)</option>
+    </select>
+    <button type="submit" class="tv-btn primary sm">添加并切换</button>
+  </form>
+  <div id="customIvError" class="iv-pop-err" hidden></div>
+  <div id="customIvList" class="iv-custom-list"></div>
+  <div class="iv-pop-foot">
+    <span class="iv-pop-hint">支持如 15m、6h、10d、2w、6M</span>
+    <button type="button" id="customIvReset" class="btn-link">恢复默认</button>
+  </div>
+</div>
+
+<div id="indModalBackdrop" class="modal-backdrop" hidden>
+  <div id="indModal" class="tv-modal" role="dialog" aria-modal="true" aria-labelledby="indModalTitle">
+    <div class="tv-modal-head">
+      <h2 id="indModalTitle" class="tv-modal-title"></h2>
+      <button type="button" id="indModalClose" class="tv-modal-close" aria-label="关闭"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M3.5 3.5l9 9m0-9l-9 9" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg></button>
+    </div>
+    <div class="tv-modal-tabs" role="tablist" aria-label="指标设置">
+      <button type="button" class="tv-tab on" id="indTabInputs" data-tab="inputs" role="tab" aria-controls="indModalBody" aria-selected="true">输入</button>
+      <button type="button" class="tv-tab" id="indTabStyles" data-tab="styles" role="tab" aria-controls="indModalBody" tabindex="-1" aria-selected="false">样式</button>
+      <button type="button" class="tv-tab" id="indTabVisibility" data-tab="visibility" role="tab" aria-controls="indModalBody" aria-selected="false" tabindex="-1">可见范围</button>
+    </div>
+    <div id="indModalBody" class="tv-modal-body" role="tabpanel" aria-labelledby="indTabInputs"></div>
+    <div id="indModalError" class="tv-modal-err" hidden></div>
+    <div class="tv-modal-foot">
+      <button type="button" id="indModalReset" class="tv-btn">系统预设</button>
+      <div class="spacer"></div>
+      <button type="button" id="indModalCancel" class="tv-btn">取消</button>
+      <button type="button" id="indModalApply" class="tv-btn primary">确认</button>
+    </div>
+  </div>
+</div>
+
+
+<script src="/static/klinecharts.min.js"></script>
+<script src="/static/icons.js?v=4"></script>
+<script src="/static/app.js?v=21"></script>
+<script src="/static/indicators.js?v=3"></script>
+<script src="/static/price_axis_menu.js?v=6"></script>
+<script src="/static/search_compare.js?v=7"></script>
+<script src="/static/watchlist.js?v=14"></script>
+<script src="/static/drawings_overlays.js?v=5"></script>
+<script src="/static/drawing_settings_modal.js?v=4"></script>
+<script src="/static/drawing_toolbar.js?v=9"></script>
+<script src="/static/news_drawer.js?v=7"></script>
+<script src="/static/screener_drawer.js?v=4"></script>
+<script src="/static/replay_alerts.js?v=3"></script>
+<script src="/static/chart_extras.js?v=6"></script>
+<script src="/static/workspace_pro.js?v=4"></script>
+<script src="/static/quant_hub.js?v=4"></script>
+</body></html>

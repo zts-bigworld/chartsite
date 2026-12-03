@@ -1,0 +1,16 @@
+[Unit]
+Description=Chartsite FastAPI service
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/chartsite
+EnvironmentFile=-/opt/chartsite/.env
+EnvironmentFile=-/etc/chartsite/chartsite.env
+ExecStart=/opt/chartsite/.venv/bin/python -m uvicorn app.main:app --host 127.0.0.1 --port 8080
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
