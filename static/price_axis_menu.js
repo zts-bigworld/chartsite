@@ -506,8 +506,88 @@ function axisRect() {
       if (!menu) plus.hidden = true;
     }, 180);
   }
+  function findHitYAxisPane(targetChart, e) {
+    if (!targetChart) return null;
+    const panes = targetChart.getAllDrawPanes?.() || [];
+    for (const p of panes) {
+      if (!p || p.getId?.() === 'xAxis' || !p.getYAxisWidget?.()) continue;
+      const dom = targetChart.getDom?.(p.getId(), 'yAxis') || p.getYAxisWidget()?.getContainer?.();
+      const rect = dom?.getBoundingClientRect?.();
+      if (!rect || rect.width <= 0 || rect.height <= 0) continue;
+      if (inRect(e, rect)) return { pane: p, rect, axis: p.getAxisComponent?.() };
+    }
+    return null;
+  }
+
+  const wheelInstalled = new WeakSet();
+  function attachYAxisWheel(targetChart) {
+    if (!targetChart || wheelInstalled.has(targetChart)) return;
+    const container = targetChart.getContainer?.();
+    if (!container) return;
+    wheelInstalled.add(targetChart);
+    container.addEventListener('wheel', e => {
+      if (e.ctrlKey || e.metaKey) return;
+      const hit = findHitYAxisPane(targetChart, e);
+      if (!hit || !hit.axis) return;
+      if (!e.shiftKey && Math.abs(e.deltaX) > Math.abs(e.deltaY) && e.deltaY === 0) return;
+      e.preventDefault(); e.stopPropagation();
+      if (typeof hit.axis.getScrollZoomEnabled === 'function' && !hit.axis.getScrollZoomEnabled()) return;
+      const cur = hit.axis.getRange?.();
+      if (!(cur && Number.isFinite(cur.from) && Number.isFinite(cur.to) && Number.isFinite(cur.range) && cur.range > 0)) return;
+      let rawDelta = e.shiftKey
+        ? (Math.abs(e.deltaY) >= Math.abs(e.deltaX) ? e.deltaY : e.deltaX)
+        : e.deltaY;
+      if (e.deltaMode === 1) rawDelta *= 32;
+      else if (e.deltaMode === 2) rawDelta *= 120;
+      if (!Number.isFinite(rawDelta) || rawDelta === 0) return;
+      const norm = Math.max(-3, Math.min(3, rawDelta / 100));
+      const isLog = hit.axis.getType?.() === 'log';
+      let from, to, nextRange;
+      if (e.shiftKey) {
+        const dir = hit.axis.isReverse?.() ? 1 : -1;
+        let shift = dir * norm * cur.range * 0.08;
+        from = cur.from + shift; to = cur.to + shift;
+        if (isLog) {
+          if (from < -12) { shift += (-12 - from); from = cur.from + shift; to = cur.to + shift; }
+          if (to > 12) { shift -= (to - 12); from = cur.from + shift; to = cur.to + shift; }
+          if (from < -12 || to > 12) return;
+        }
+        nextRange = to - from;
+      } else {
+        const factor = Math.pow(1.12, norm);
+        const center = (cur.from + cur.to) / 2;
+        const minRange = isLog ? 1e-5 : Math.max(1e-9, Math.abs(center) * 1e-7);
+        const maxRange = isLog ? 16 : 1e12;
+        nextRange = Math.min(maxRange, Math.max(minRange, cur.range * factor));
+        from = center - nextRange / 2; to = center + nextRange / 2;
+        if (isLog) { from = Math.max(-12, from); to = Math.min(12, to); nextRange = to - from; }
+      }
+      if (!(Number.isFinite(from) && Number.isFinite(to) && nextRange > 0)) return;
+      const realFrom = typeof hit.axis.convertToRealValue === 'function' ? hit.axis.convertToRealValue(from) : from;
+      const realTo = typeof hit.axis.convertToRealValue === 'function' ? hit.axis.convertToRealValue(to) : to;
+      if (!(Number.isFinite(realFrom) && Number.isFinite(realTo) && (realTo - realFrom) > 0)) return;
+      hit.axis.setRange({ from, to, range: nextRange, realFrom, realTo, realRange: realTo - realFrom });
+      targetChart.adjustPaneViewport(false, true, true, true);
+      if (targetChart === chart) {
+        CS.updateChartLayout?.();
+        if (hit.pane.getId?.() === 'candle_pane' && plus && !plus.hidden) {
+          capturedPrice = hit.axis.convertFromPixel(e.clientY - hit.rect.top);
+          plus.title = '价格 ' + priceText(capturedPrice);
+          plus.setAttribute('aria-label', plus.title + ' 操作');
+        }
+      }
+    }, { passive: false, capture: true });
+    container.addEventListener('dblclick', e => {
+      const hit = findHitYAxisPane(targetChart, e);
+      if (!hit || !hit.axis) return;
+      e.preventDefault(); e.stopPropagation();
+      if (targetChart === chart && hit.pane.getId?.() === 'candle_pane') reset();
+      else { hit.axis.setAutoCalcTickFlag?.(true); targetChart.adjustPaneViewport(false, true, true, true); }
+    }, true);
+  }
   function attach(target) {
     chart = target; dismiss();
+    attachYAxisWheel(target);
     clearPlusHide();
     if (plus) plus.hidden = true;
     if (!installed.has(target)) {
@@ -524,7 +604,7 @@ function axisRect() {
     apply();
   }
   klinecharts.registerYAxis({ name:'tv_indexed100', createTicks:({defaultTicks})=>defaultTicks.map(t=>({...t,text:(Number(t.value)/baseClose()*100).toFixed(2)})) });
-  CS.priceAxis = { attach, applyCrosshair, showWatermark:()=>settings.watermark, showBottomStamp:()=>settings.bottomStamp };
+  CS.priceAxis = { attach, attachWheel: attachYAxisWheel, applyCrosshair, showWatermark:()=>settings.watermark, showBottomStamp:()=>settings.bottomStamp };
   CS.getChartSettings  = () => ({ ...settings });
   CS.openChartSettings = (tab) => openChartSettings(null, tab);
   // Override app.js applyChartSettings with the full version
@@ -537,7 +617,6 @@ function axisRect() {
     plus.addEventListener('click',e=>{ e.stopPropagation(); const r=plus.getBoundingClientRect(); if (Number.isFinite(capturedPrice)) openPriceMenu(r.left,r.bottom,capturedPrice,plus); });
     const stage = document.getElementById('chartStage') || document.getElementById('chart');
     stage?.addEventListener('contextmenu',e=>{ if (!hitAxis(e)) return; e.preventDefault(); e.stopPropagation(); openMenu(e.clientX,e.clientY); },true);
-    stage?.addEventListener('dblclick',e=>{ if (hitAxis(e)) { e.preventDefault(); e.stopPropagation(); reset(); } },true);
     document.addEventListener('pointermove', e => {
       if (menu || submenu) { clearPlusHide(); return; }
       const r = axisRect();

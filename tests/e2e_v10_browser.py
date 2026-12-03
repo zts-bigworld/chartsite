@@ -266,6 +266,106 @@ def test_subpanes(b):
     print("TEST_2_SUBPANES_PASSED", flush=True)
 
 
+def test_yaxis_wheel(b):
+    probe = """(() => {
+      const c = ChartSite.getChart();
+      const panes = c.getAllDrawPanes();
+      const info = p => {
+        const axis = p.getAxisComponent(), r = axis.getRange();
+        const rect = c.getDom(p.getId(), 'yAxis').getBoundingClientRect();
+        const xr = c.getVisibleRange();
+        return {id: p.getId(), from: r.from, to: r.to, range: r.range, auto: axis.getAutoCalcTickFlag(),
+                x: rect.x + rect.width / 2, y: rect.y + rect.height / 2,
+                xr: [xr.from, xr.to, c.getBarSpace().bar ?? c.getBarSpace()]};
+      };
+      const sub = panes.find(p => p.getId() !== 'candle_pane' && p.getId() !== 'xAxis' && p.getYAxisWidget());
+      return {candle: panes.find(p => p.getId() === 'candle_pane') ? info(panes.find(p => p.getId() === 'candle_pane')) : null,
+              sub: sub ? info(sub) : null};
+    })()"""
+
+    def state(which):
+        s = b.js(probe)[which]
+        require(s is not None, "Missing pane for Y-axis wheel test: " + which)
+        return s
+
+    def wheel(s, dx, dy, modifiers=0):
+        b.mouse("mouseMoved", s["x"], s["y"])
+        b.call("Input.dispatchMouseEvent", {"type": "mouseWheel", "x": s["x"], "y": s["y"],
+                                            "deltaX": dx, "deltaY": dy, "modifiers": modifiers})
+        b.settle(0.15)
+
+    def dblclick(s):
+        b.mouse("mouseMoved", s["x"], s["y"])
+        for count in (1, 2):
+            b.mouse("mousePressed", s["x"], s["y"], "left", buttons=1, clickCount=count)
+            b.mouse("mouseReleased", s["x"], s["y"], "left", buttons=0, clickCount=count)
+        b.settle(0.2)
+
+    has_panes = b.js("""(() => {
+      const ps = ChartSite.getChart().getAllDrawPanes();
+      return ps.some(p => p.getId() === 'candle_pane') &&
+        ps.filter(p => p.getId() !== 'candle_pane' && p.getId() !== 'xAxis' && p.getYAxisWidget()).length >= 2;
+    })()""")
+    if not has_panes:
+        return
+
+    initial = state("candle")
+    wheel(initial, 0, -120)
+    zoomed = state("candle")
+    require(zoomed["range"] < initial["range"] * 0.95, "Wheel up did not zoom in Y-axis")
+    require(zoomed["auto"] is False, "Wheel zoom did not disable auto range")
+    require(zoomed["xr"] == initial["xr"], "Y wheel zoom changed X-axis")
+
+    wheel(zoomed, 0, 240)
+    out = state("candle")
+    require(out["range"] > zoomed["range"] * 1.1, "Wheel down did not zoom out Y-axis")
+    require(out["xr"] == zoomed["xr"], "Y wheel zoom-out changed X-axis")
+
+    wheel(out, 0, -120, 8)
+    up = state("candle")
+    require((up["from"] + up["to"]) / 2 > (out["from"] + out["to"]) / 2, "Shift+wheel up did not pan up")
+    require(abs(up["range"] - out["range"]) / out["range"] < 0.01, "Shift+wheel up changed range")
+    require(up["xr"] == out["xr"], "Shift+wheel up changed X-axis")
+
+    wheel(up, 120, 0, 8)
+    down = state("candle")
+    require((down["from"] + down["to"]) / 2 < (up["from"] + up["to"]) / 2, "Windows Shift+wheel did not pan down")
+    require(abs(down["range"] - up["range"]) / up["range"] < 0.01, "Windows Shift+wheel changed range")
+    require(down["xr"] == up["xr"], "Windows Shift+wheel changed X-axis")
+
+    dblclick(down)
+    require(state("candle")["auto"] is True, "Candle Y-axis double-click did not restore auto range")
+
+    before = state("sub")
+    wheel(before, 0, -120)
+    after = state("sub")
+    require(after["range"] < before["range"] * 0.95, "Sub-pane wheel up did not zoom in")
+    require(after["auto"] is False, "Sub-pane wheel did not disable auto range")
+    require(after["xr"] == before["xr"], "Sub-pane Y wheel changed X-axis")
+    dblclick(after)
+    require(state("sub")["auto"] is True, "Sub-pane Y-axis double-click did not restore auto range")
+    b.check("""![...document.querySelectorAll('.tv-modal, [role="dialog"]')].some(el => {
+      const r = el.getBoundingClientRect();
+      return r.width > 0 && r.height > 0 && getComputedStyle(el).visibility !== 'hidden';
+    })""", "Sub-pane Y-axis double-click opened a modal/dialog")
+
+    locked = state("candle")
+    b.js("ChartSite.getChart().setPaneOptions({id: 'candle_pane', axisOptions: {scrollZoomEnabled: false}})")
+    try:
+        wheel(locked, 0, -120)
+        held = state("candle")
+        require(abs(held["range"] - locked["range"]) < 1e-12 * max(1, abs(locked["range"])),
+                "Locked Y-axis changed range on wheel")
+        require(held["xr"] == locked["xr"], "Locked Y-axis wheel changed X-axis")
+    finally:
+        b.js("""(() => {
+          const c = ChartSite.getChart();
+          c.setPaneOptions({id: 'candle_pane', axisOptions: {scrollZoomEnabled: true}});
+          c.getAllDrawPanes().find(p => p.getId() === 'candle_pane').getAxisComponent().setAutoCalcTickFlag(true);
+          c.adjustPaneViewport(false, true, true, true);
+        })()""")
+    print("TEST_YAXIS_WHEEL_PASSED", flush=True)
+
 def test_zen(b):
     b.click("#zenTrigger")
     b.wait("document.body.classList.contains('zen-mode')")
@@ -501,7 +601,7 @@ def run(b):
     b.call("Page.navigate", {"url": b.base + "/"})
     b.wait(READY, 65)
     test_write_gate(b)
-    for test in (test_right_panel, test_subpanes, test_zen, test_intervals, test_fib_and_path, test_global):
+    for test in (test_right_panel, test_subpanes, test_yaxis_wheel, test_zen, test_intervals, test_fib_and_path, test_global):
         test(b)
     b.settle(1)
     print("V10_ALL_ERRORS:", json.dumps(b.errors, ensure_ascii=False), flush=True)

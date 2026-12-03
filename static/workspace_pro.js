@@ -141,6 +141,7 @@
     var resolvedTz = CS.getResolvedTimezone ? CS.getResolvedTimezone() : 'Asia/Shanghai';
     subChart.setTimezone(resolvedTz);
     try { subChart.setBarSpace(3); } catch (_) {}
+    CS.priceAxis?.attachWheel?.(subChart);
 
     var sc = { pane: pane, chartEl: chartEl, chart: subChart, symbol: sym, interval: iv, _bars: [], _unsub: null };
     subCharts.push(sc);
