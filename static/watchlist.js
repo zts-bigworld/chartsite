@@ -195,6 +195,8 @@
     if(!model) return;
     const list=active(), scroll=panel.querySelector('.wl-scroll')?.scrollTop || 0;
     const previousDetail = panel.querySelector('.wl-detail');
+    const detailScroll = previousDetail?.scrollTop || 0;
+    const etfScroll = previousDetail?.querySelector('.wl-etf-list')?.scrollTop || 0;
     const focus=document.activeElement, detailFocused = previousDetail?.contains(focus), focusKey=panel.contains(focus)?['mode','category','group','sort','action'].find(key=>focus.dataset[key]):null, focusValue=focusKey?focus.dataset[focusKey]:'';
     if(!keepPopup) closePopup();
     panel.innerHTML=`<div class="wl-list-area"><div class="wl-toolbar"><button class="wl-list-picker" data-action="lists" title="切换观察清单" aria-expanded="false"><span>${esc(list.name)}</span>${svg('down')}</button><button class="wl-icon" data-action="add" title="添加品种" aria-label="添加品种">${svg('plus')}</button><button class="wl-icon" data-action="group" title="添加分组" aria-label="添加分组">${svg('group')}</button><button class="wl-icon" data-action="menu" title="清单菜单" aria-label="清单菜单">${svg('more')}</button></div>
@@ -208,6 +210,10 @@
       <div class="wl-detail${detailHeight <= 52 ? ' wl-detail-compact' : ''}" style="height:${detailHeight}px"></div>`;
     if (previousDetail) panel.querySelector('.wl-detail').replaceWith(previousDetail);
     applyDetailHeight();
+    const detail = panel.querySelector('.wl-detail');
+    detail.scrollTop = detailScroll;
+    const etfList = detail.querySelector('.wl-etf-list');
+    if (etfList) etfList.scrollTop = etfScroll;
     if (wlResizerEl) panel.prepend(wlResizerEl);
     panel.querySelector('.wl-scroll').scrollTop=scroll;
     if(view.mode==='preset')panel.querySelector('.wl-scroll').innerHTML=presetRows();
@@ -865,12 +871,29 @@
     detail.classList.toggle('wl-detail-compact', detailHeight <= 52);
   }
 
+  function onPanelWheel(event) {
+    event.stopPropagation();
+    if (event.ctrlKey) return;
+    const dy = event.deltaY * (event.deltaMode === 1 ? 28 : event.deltaMode === 2 ? panel.clientHeight * 0.85 : 1);
+    if (!dy) return;
+    const canScroll = el => el && el.scrollHeight - el.clientHeight > 1 &&
+      (dy < 0 ? el.scrollTop > 0 : el.scrollTop < el.scrollHeight - el.clientHeight - 1);
+    const target = event.target.closest('.wl-etf-list,.wl-preset-groups,.wl-preset-categories,.wl-detail,.wl-scroll');
+    if (canScroll(target)) return;
+    const fallback = event.target.closest('.wl-detail,.wl-detail-resizer')
+      ? panel.querySelector('.wl-detail')
+      : event.target.closest('.wl-list-area') ? panel.querySelector('.wl-scroll') : null;
+    event.preventDefault();
+    if (canScroll(fallback)) fallback.scrollTop += dy;
+  }
+
   function bind() {
     C=window.ChartSite;panel=document.getElementById('watchlistPanel');if(!C||!panel)return;
     syncCatalog();
     C.getWatchlistSymbols=symbols;
     panel.classList.add('wl-panel');panel.innerHTML='<div class="wl-load-error">正在加载观察清单</div>';
     panel.addEventListener('click',handleClick);
+    panel.addEventListener('wheel', onPanelWheel, { passive: false });
     panel.addEventListener('scroll',ev=>{if(ev.target.matches('.wl-scroll')&&performance.now()>=quoteSortScrollUntil)scheduleQuotes();},true);
     panel.addEventListener('input',ev=>{
 

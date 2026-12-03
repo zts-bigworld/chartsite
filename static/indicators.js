@@ -761,6 +761,8 @@
   const displayed = key => Boolean(visibility[key]) && settings[key].levels[levelOf(currentInterval)] !== false;
   const LEGEND_COLLAPSED = 'chartsite.indLegendCollapsed.v1';
   let mainLegendCollapsed = read(LEGEND_COLLAPSED) === true;
+  const SUBPANE_LEGEND_COLLAPSED = 'chartsite.subpaneLegendCollapsed.v1';
+  let subpaneLegendCollapsed = read(SUBPANE_LEGEND_COLLAPSED) === true;
   let mainLegendIndex = null, mainLegendFrame = 0;
   let mainLegendList, mainLegendToggle;
   const legendRows = new Map();
@@ -776,8 +778,8 @@
       const rect = currentChart.getDom(defs[key].pane, 'main')?.getBoundingClientRect();
       host.hidden = !rect?.height;
       if (!host.hidden) {
-        host.style.left = (rect.left - stage.left + 10) + 'px';
-        host.style.top = (rect.top - stage.top) + 'px';
+        host.style.left = (rect.left - stage.left + 8) + 'px';
+        host.style.top = (rect.top - stage.top + 3) + 'px';
       }
     }
   }
@@ -797,18 +799,27 @@
     list.id = 'subpaneLegend-' + key;
     toggle.type = 'button';
     toggle.setAttribute('aria-controls', list.id);
-    const update = () => {
-      toggle.innerHTML = window.ChartSiteIcons.svg(list.hidden ? 'chevronDown' : 'chevronUp', 14);
-      toggle.title = list.hidden ? '展开指标图例' : '隐藏指标图例';
-      toggle.setAttribute('aria-label', toggle.title);
-      toggle.setAttribute('aria-expanded', String(!list.hidden));
+    toggle.onclick = () => {
+      subpaneLegendCollapsed = !subpaneLegendCollapsed;
+      write(SUBPANE_LEGEND_COLLAPSED, subpaneLegendCollapsed);
+      applySubpaneLegendCollapse();
     };
-    toggle.onclick = () => { list.hidden = !list.hidden; update(); };
-    update();
     host.append(list, toggle);
     $('chartStage').append(host);
-    subpaneLegends.set(key, { host, list });
+    subpaneLegends.set(key, { host, list, toggle });
     return list;
+  }
+
+  function applySubpaneLegendCollapse() {
+    const count = subpaneLegends.size;
+    for (const { list, toggle } of subpaneLegends.values()) {
+      list.hidden = subpaneLegendCollapsed;
+      toggle.innerHTML = window.ChartSiteIcons.svg(subpaneLegendCollapsed ? 'chevronDown' : 'chevronUp', 14);
+      if (subpaneLegendCollapsed && count > 1) toggle.append(make('span', 'tv-ind-count', String(count)));
+      toggle.title = (subpaneLegendCollapsed ? '一键展开全部附图图例' : '一键隐藏全部附图图例') + (count > 1 ? ' (' + count + ')' : '');
+      toggle.setAttribute('aria-label', toggle.title);
+      toggle.setAttribute('aria-expanded', String(!subpaneLegendCollapsed));
+    }
   }
 
   function updateMainLegendValues() {
@@ -945,6 +956,7 @@
       host.classList.toggle('legend-hidden', Boolean(CS.getLegendCollapsed?.()));
     }
     applyMainLegendCollapse();
+    applySubpaneLegendCollapse();
     positionSubpaneLegends();
     queueSubpanePositions();
     updateMainLegendValues();
@@ -1054,6 +1066,15 @@
     sync();
   }
 
+  function toggleAllSubpanesHidden() {
+    const keys = Object.keys(defs).filter(key => !defs[key].main && visibility[key]);
+    const hide = keys.some(key => visibility[key] !== 'hidden');
+    for (const key of keys) visibility[key] = hide ? 'hidden' : true;
+    persist();
+    sync();
+    if (!manager.hidden) renderManager('bulk', 'bulk');
+  }
+
 
   const trigger = $('indicatorsTrigger');
   const manager = $('indicatorMenu');
@@ -1096,6 +1117,14 @@
       filters.append(chip);
     }
     list.replaceChildren();
+    const subKeys = Object.keys(defs).filter(key => !defs[key].main && visibility[key]);
+    if (filter === 'sub' || subKeys.length) {
+      const allHidden = subKeys.length > 0 && subKeys.every(key => visibility[key] === 'hidden');
+      const bulk = button('indicator-menu-bulk-row', allHidden ? '一键显示全部附图指标' : '一键隐藏全部附图指标', toggleAllSubpanesHidden);
+      bulk.dataset.indAction = 'bulk';
+      bulk.disabled = !subKeys.length;
+      list.append(bulk);
+    }
     const term = managerSearch.value.trim().toLowerCase();
     for (const [key, def] of Object.entries(defs)) {
       if (filter === 'enabled' && !visibility[key] || filter === 'main' && !def.main || filter === 'sub' && def.main) continue;
@@ -1124,8 +1153,9 @@
       row.append(text, eye, gear);
       list.append(row);
     }
-    if (!list.children.length) list.append(make('p', 'indicator-menu-empty', '没有匹配的指标'));
+    if (!list.querySelector('.indicator-menu-row')) list.append(make('p', 'indicator-menu-empty', '没有匹配的指标'));
     if (focusAction === 'filter') filters.querySelector('[data-filter="' + focusKey + '"]')?.focus();
+    else if (focusAction === 'bulk') list.querySelector('[data-ind-action="bulk"]')?.focus();
     else if (focusKey) (list.querySelector('[data-indicator="' + focusKey + '"] [data-ind-action="' + focusAction + '"]') || managerSearch).focus();
   }
 
@@ -1369,6 +1399,6 @@
   initManager();
   window.addEventListener('resize', sync);
   CS.onEvent('customBarsApplied', queueMainLegendValues);
-  CS.indicators = { attach, closeManager, refreshMainLegend: renderMainIndicatorLegend };
+  CS.indicators = { attach, closeManager, refreshMainLegend: renderMainIndicatorLegend, toggleAllSubpanesHidden };
 })();
 

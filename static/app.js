@@ -4,6 +4,10 @@
 
   const DEFAULT_INTERVALS = ['15m', '30m', '1h', '2h', '4h', '1d', '2d', '3d', '5d', '8d', '13d', '1w', '2w', '1M', '3M', '1y'];
   const CUSTOM_INTERVALS_KEY = 'chartsite.customIntervals.v1';
+  const IV_PINNED_KEY = 'chartsite.intervalPopoverPinned.v1';
+  const IV_POS_KEY = 'chartsite.intervalPopoverPos.v1';
+  let intervalPopoverPinned = readStored(IV_PINNED_KEY, false) === true;
+  let intervalPopoverPos = readStored(IV_POS_KEY, null);
 
   const INTERVAL_BOUNDS = {
     m: [1, 1440],
@@ -579,6 +583,42 @@
 
   /* ---------------- custom timeframe popover ---------------- */
 
+  function updateIntervalPopoverPin() {
+    $('intervalPopover').classList.toggle('is-pinned', intervalPopoverPinned);
+    const pin = $('ivPinPanelBtn');
+    pin.innerHTML = icon(intervalPopoverPinned ? 'pinOff' : 'pin');
+    pin.setAttribute('aria-pressed', String(intervalPopoverPinned));
+    pin.title = intervalPopoverPinned ? '取消固定周期面板' : '固定在界面（切换周期不自动收起）';
+    pin.setAttribute('aria-label', intervalPopoverPinned ? '取消固定周期面板' : '固定在界面');
+  }
+
+  function positionIntervalPopover(pos = intervalPopoverPos) {
+    const pop = $('intervalPopover');
+    const rect = $('intervals').querySelector('.iv-add')?.getBoundingClientRect();
+    const left = Number.isFinite(pos?.left) ? pos.left : rect?.left || 8;
+    const top = Number.isFinite(pos?.top) ? pos.top : (rect?.bottom || 0) + 6;
+    pop.style.left = `${Math.max(8, Math.min(left, window.innerWidth - pop.offsetWidth - 8))}px`;
+    pop.style.top = `${Math.max(8, Math.min(top, window.innerHeight - pop.offsetHeight - 8))}px`;
+  }
+
+  function openIntervalPopover(anchor, focusInput = true) {
+    const pop = $('intervalPopover');
+    $('customIvError').hidden = true;
+    renderCustomIntervalList();
+    renderPresetIntervals();
+    updateIntervalPopoverPin();
+    pop.hidden = false;
+    positionIntervalPopover();
+    if (anchor) {
+      anchor.classList.add('on');
+      anchor.setAttribute('aria-expanded', 'true');
+    }
+    if (focusInput) {
+      $('customIvCount').focus();
+      $('customIvCount').select();
+    }
+  }
+
   function closeIntervalPopover() {
     $('intervalPopover').hidden = true;
     $('customIvError').hidden = true;
@@ -614,6 +654,8 @@
         } else {
           renderIntervals();
         }
+        renderPresetIntervals();
+        positionIntervalPopover();
       };
       chip.append(txt, del);
       list.append(chip);
@@ -626,22 +668,52 @@
       closeIntervalPopover();
       return;
     }
-    $('customIvError').hidden = true;
-    renderCustomIntervalList();
-    pop.hidden = false;
-    const rect = anchor.getBoundingClientRect();
-    const popW = pop.offsetWidth || 296;
-    const left = Math.max(8, Math.min(rect.left, window.innerWidth - popW - 12));
-    const top = Math.min(rect.bottom + 6, window.innerHeight - (pop.offsetHeight || 160) - 12);
-    pop.style.left = `${left}px`;
-    pop.style.top = `${top}px`;
-    anchor.classList.add('on');
-    anchor.setAttribute('aria-expanded', 'true');
-    $('customIvCount').focus();
-    $('customIvCount').select();
+    openIntervalPopover(anchor);
   }
 
   function initIntervalPopoverBindings() {
+    updateIntervalPopoverPin();
+    $('ivPinPanelBtn').onclick = () => {
+      intervalPopoverPinned = !intervalPopoverPinned;
+      storeSetting(IV_PINNED_KEY, intervalPopoverPinned);
+      updateIntervalPopoverPin();
+      positionIntervalPopover();
+    };
+    $('ivClosePanelBtn').innerHTML = icon('close');
+    $('ivClosePanelBtn').onclick = () => {
+      intervalPopoverPinned = false;
+      storeSetting(IV_PINNED_KEY, false);
+      updateIntervalPopoverPin();
+      closeIntervalPopover();
+    };
+
+    const head = $('ivPopHead');
+    let drag = null;
+    head.addEventListener('pointerdown', ev => {
+      if (ev.button !== 0 || ev.target.closest('button')) return;
+      const rect = $('intervalPopover').getBoundingClientRect();
+      drag = { id: ev.pointerId, x: ev.clientX, y: ev.clientY, left: rect.left, top: rect.top };
+      head.setPointerCapture(ev.pointerId);
+      ev.preventDefault();
+    });
+    head.addEventListener('pointermove', ev => {
+      if (!drag || ev.pointerId !== drag.id) return;
+      positionIntervalPopover({ left: drag.left + ev.clientX - drag.x, top: drag.top + ev.clientY - drag.y });
+    });
+    const endDrag = ev => {
+      if (!drag || ev.pointerId !== drag.id) return;
+      const pop = $('intervalPopover');
+      intervalPopoverPos = { left: parseFloat(pop.style.left), top: parseFloat(pop.style.top) };
+      storeSetting(IV_POS_KEY, intervalPopoverPos);
+      drag = null;
+      if (head.hasPointerCapture(ev.pointerId)) head.releasePointerCapture(ev.pointerId);
+    };
+    head.addEventListener('pointerup', endDrag);
+    head.addEventListener('pointercancel', endDrag);
+    window.addEventListener('resize', () => {
+      if (!$('intervalPopover').hidden) positionIntervalPopover();
+    });
+
     $('customIvForm').onsubmit = (ev) => {
       ev.preventDefault();
       const errEl = $('customIvError');
@@ -669,10 +741,9 @@
         state.customIntervals.push(p.canonical);
         saveCustomIntervals();
       }
-      state.interval = p.canonical;
-      closeIntervalPopover();
-      renderIntervals();
-      reload();
+      if (!intervalPopoverPinned) closeIntervalPopover();
+      renderCustomIntervalList();
+      setIntervalValue(p.canonical);
     };
 
     $('customIvReset').onclick = () => {
@@ -682,25 +753,30 @@
       saveCustomIntervals();
       if (!DEFAULT_INTERVALS.includes(state.interval)) {
         state.interval = '1d';
-        closeIntervalPopover();
+        if (!intervalPopoverPinned) closeIntervalPopover();
         renderIntervals();
         reload();
       } else {
         renderCustomIntervalList();
         renderIntervals();
       }
+      if (!$('intervalPopover').hidden) {
+        renderCustomIntervalList();
+        renderPresetIntervals();
+        positionIntervalPopover();
+      }
     };
 
     document.addEventListener('click', (ev) => {
       const pop = $('intervalPopover');
-      if (pop.hidden) return;
+      if (pop.hidden || intervalPopoverPinned) return;
       if (pop.contains(ev.target) || ev.target.closest('.iv-add')) return;
       closeIntervalPopover();
     });
 
     document.addEventListener('keydown', (ev) => {
       if (ev.key !== 'Escape') return;
-      if (!ev.defaultPrevented && !$('intervalPopover').hidden) closeIntervalPopover();
+      if (!ev.defaultPrevented && !intervalPopoverPinned && !$('intervalPopover').hidden) closeIntervalPopover();
     });
   }
 
@@ -979,6 +1055,8 @@
     const pins = Array.isArray(state.pinnedIntervals) ? state.pinnedIntervals : [];
     const visible = [...pins];
     if (!visible.includes(state.interval)) visible.push(state.interval);
+    const strip = document.createElement('div');
+    strip.className = 'iv-pin-strip';
     for (const iv of visible) {
       if (!parseInterval(iv)) continue;
       const b = document.createElement('button');
@@ -986,13 +1064,19 @@
       b.className = iv === state.interval ? 'on' : '';
       b.setAttribute('aria-pressed', String(iv === state.interval));
       b.disabled = !supportsInterval(sym, iv);
-      b.onclick = () => setIntervalValue(iv); box.append(b);
+      b.onclick = () => setIntervalValue(iv); strip.append(b);
     }
     const add = document.createElement('button');
-    add.className = 'iv-add'; add.title = '全部周期与自定义';
+    add.className = 'iv-add'; add.title = '全部周期与自定义（支持固定面板）';
     add.innerHTML = icon('chevron'); add.setAttribute('aria-label', add.title);
-    add.onclick = e => { e.stopPropagation(); renderPresetIntervals(); toggleIntervalPopover(add); };
-    box.append(add);
+    add.classList.toggle('on', !$('intervalPopover').hidden);
+    add.setAttribute('aria-expanded', String(!$('intervalPopover').hidden));
+    add.onclick = e => { e.stopPropagation(); toggleIntervalPopover(add); };
+    box.append(strip, add);
+    if (!$('intervalPopover').hidden) {
+      renderPresetIntervals();
+      positionIntervalPopover();
+    }
   }
 
   function renderPresetIntervals() {
@@ -1004,12 +1088,15 @@
         const row = document.createElement('div'); row.className = 'iv-preset';
         const choose = document.createElement('button'); choose.textContent = formatIntervalLabel(iv) + ' (' + iv + ')';
         choose.className = iv === state.interval ? 'on' : ''; choose.disabled = !supportsInterval(currentSymbol(),iv);
-        choose.onclick = () => { closeIntervalPopover(); setIntervalValue(iv); };
+        choose.onclick = () => {
+          if (!intervalPopoverPinned) closeIntervalPopover();
+          setIntervalValue(iv);
+        };
         const pin = document.createElement('button'); pin.className = 'iv-pin' + (state.pinnedIntervals.includes(iv) ? ' on' : '');
         pin.innerHTML = icon('star'); pin.title = '固定 / 取消固定到顶栏'; pin.setAttribute('aria-label', pin.title);
         pin.onclick = () => {
           state.pinnedIntervals = state.pinnedIntervals.includes(iv) ? state.pinnedIntervals.filter(x => x !== iv) : [...state.pinnedIntervals,iv];
-          storeSetting('chartsite.pinnedIntervals.v1',state.pinnedIntervals); renderIntervals(); renderPresetIntervals();
+          storeSetting('chartsite.pinnedIntervals.v1',state.pinnedIntervals); renderIntervals();
         }; row.append(choose,pin); group.append(row);
       } box.append(group);
     }
@@ -1684,6 +1771,7 @@
     renderIntervals();
     $('symbol').onchange = (ev) => chooseSymbol(ev.target.value);
     await reload();
+    if (intervalPopoverPinned) openIntervalPopover($('intervals').querySelector('.iv-add'), false);
     window.addEventListener('resize', () => state.chart && state.chart.resize());
   }
 

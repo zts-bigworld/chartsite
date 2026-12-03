@@ -53,6 +53,12 @@
   <div id="tzList" class="tv-tz-list" role="listbox" aria-label="时区列表"></div>
 </div>
 <div id="intervalPopover" class="iv-popover" hidden>
+  <div class="iv-pop-head" id="ivPopHead">
+    <span class="iv-pop-drag" data-icon="grip" aria-hidden="true"></span>
+    <span class="iv-pop-heading">时间周期</span>
+    <button type="button" id="ivPinPanelBtn" class="iv-pop-icon-btn" title="固定在界面（切换周期不自动收起）" aria-label="固定在界面" aria-pressed="false"></button>
+    <button type="button" id="ivClosePanelBtn" class="iv-pop-icon-btn" title="关闭周期面板" aria-label="关闭周期面板"></button>
+  </div>
   <div id="presetIntervals"></div><div class="iv-pop-title">自定义周期</div>
   <form id="customIvForm" class="iv-pop-form">
     <input id="customIvCount" type="number" min="1" max="1440" step="1" value="6" aria-label="周期数量">

@@ -5,6 +5,8 @@
   const PATHS = {
     search: '<circle cx="8.5" cy="8.5" r="5.5"/><path d="m13 13 4 4"/>',
     close: '<path d="m4 4 12 12M16 4 4 16"/>',
+    pin: '<path d="M7 2.5h6M8 2.5v5L5 11v1h10v-1l-3-3.5v-5M10 12v5.5"/>',
+    pinOff: '<path d="m2.5 2.5 15 15M9 2.5h4M12 2.5v5l3 3.5v1h-2M7 7.5 5 11v1h4M10 14v3.5"/>',
     chevron: '<path d="m4 7 6 6 6-6"/>',
     chevronUp: '<path d="m4 13 6-6 6 6"/>',
     chevronDown: '<path d="m4 7 6 6 6-6"/>',
