@@ -63,7 +63,7 @@
     eraseHandledAt: 0,
   };
 
-  let sidebarEl, favBarEl, styleBarEl, flyoutEl, chartStageEl;
+  let sidebarEl, favBarEl, styleBarEl, flyoutEl, chartStageEl, drawingHintEl;
   let _sbPos = null; // dragged position {x,y} for style bar
   let _sbPop = null; // current open popover/menu element
   CS._drawingToolbarActive = true;
@@ -245,7 +245,15 @@
     if (pts.length < 2) return false;
     const styleSpec = buildStylePatch(inst, {});
     clearInProgressDrawing();
-    CS.addOverlayProgrammatic({ name: toolKey, points: pts, mode: ui.magnetMode, ...styleSpec });
+    // addOverlayProgrammatic emits overlayDrawEnd synchronously; rearm continuous mode here only.
+    ui.activeTool = null;
+    const completedId = CS.addOverlayProgrammatic({ name: toolKey, points: pts, mode: ui.magnetMode, ...styleSpec });
+    const completed = completedId ? chart.getOverlayById(completedId) : null;
+    if (completed) {
+      // In v9.8.12, supplying fewer than totalStep - 1 points still creates a drawing instance.
+      completed.forceComplete();
+      chart.getChartStore().getOverlayStore().progressInstanceComplete();
+    }
     if (!ui.continuous) {
       ui.activeTool = null;
       renderLeftSidebar();
@@ -262,6 +270,18 @@
     ui.activeTool = null;
     renderLeftSidebar();
     renderFloatingFavBar();
+  }
+
+  function syncDrawingHint() {
+    if (!drawingHintEl) return;
+    const tool = ui.activeTool;
+    drawingHintEl.hidden = !tool;
+    if (!tool) { drawingHintEl.textContent = ''; return; }
+    drawingHintEl.textContent = MULTI_POINT_TOOLS.has(tool)
+      ? '路径绘制：左键添加节点 · 右键 / 双击 / Enter 结束 · Esc 取消'
+      : tool === 'tvFibExtension'
+        ? '斐波那契扩展：点击 3 个锚点（默认从第 3 点向右延长）· Esc 取消'
+        : `${D.TOOLS_META[tool]?.label || tool}：在图表点击定位 · Esc 取消`;
   }
 
   /* ---------------- freehand brush capture ---------------- */
@@ -941,6 +961,7 @@
   /* ---------------- render Left Sidebar ---------------- */
 
   function renderLeftSidebar() {
+    syncDrawingHint();
     if (!sidebarEl) return;
     const prevScroll = sidebarEl.scrollTop;
     sidebarEl.replaceChildren();
@@ -1426,7 +1447,10 @@
 
   function _sbDiv() { const d = document.createElement('div'); d.className = 'tv-sb-div'; return d; }
 
-  function _closeSbPop() { if (_sbPop) { _sbPop.remove(); _sbPop = null; } }
+  function _closeSbPop() {
+    if (_sbPop) { _sbPop.remove(); _sbPop = null; }
+    styleBarEl?.querySelector('.tv-sb-markers-btn')?.setAttribute('aria-expanded', 'false');
+  }
 
   function _positionPop(pop, anchor, above) {
     pop.style.visibility = 'hidden';
@@ -1443,10 +1467,10 @@
     pop.style.visibility = '';
   }
 
-  function _outsideClose(el) {
+  function _outsideClose(el, getAnchor) {
     setTimeout(() => {
       document.addEventListener('pointerdown', function h(e) {
-        if (!el.contains(e.target)) { el.remove(); if (_sbPop === el) _sbPop = null; document.removeEventListener('pointerdown', h); }
+        if (!el.contains(e.target) && !getAnchor?.()?.contains(e.target)) { if (_sbPop === el) _closeSbPop(); else el.remove(); document.removeEventListener('pointerdown', h); }
       });
     }, 0);
   }
@@ -1539,6 +1563,72 @@
     _positionPop(pop, anchor, true); _outsideClose(pop);
   }
 
+  function _openPathMarkersPop(anchor, selId, ov) {
+    const wasOpen = _sbPop?.classList.contains('tv-sb-markers-pop') && _sbPop.dataset.overlayId === selId;
+    _closeSbPop();
+    if (wasOpen) return;
+    const pop = document.createElement('div');
+    pop.className = 'tv-sb-popover tv-sb-markers-pop';
+    pop.dataset.overlayId = selId;
+    pop.setAttribute('role', 'dialog');
+    pop.setAttribute('aria-label', '端点与节点符号');
+    _sbPop = pop;
+    anchor.setAttribute('aria-expanded', 'true');
+    const st = ov.extendData || {};
+    const title = document.createElement('strong');
+    title.textContent = '端点与节点符号';
+    pop.append(title);
+
+    function update(patch) {
+      const cur = CS.getChart()?.getOverlayById(selId);
+      if (!cur) { _closeSbPop(); return; }
+      const spec = buildStylePatch(cur, patch);
+      if (CS.updateOverlay(selId, spec)) {
+        window.ChartSiteDrawingSettings?.saveToolDefault(cur.name, spec.extendData);
+      }
+    }
+    function row(text, control) {
+      const label = document.createElement('label');
+      label.className = 'tv-sb-marker-row';
+      const caption = document.createElement('span'); caption.textContent = text;
+      label.append(caption, control); pop.append(label);
+      return label;
+    }
+    function markerSelect(text, key, fallback) {
+      const select = document.createElement('select');
+      for (const { id, label } of D.PATH_MARKERS) {
+        const option = document.createElement('option');
+        option.value = id; option.textContent = label; select.append(option);
+      }
+      select.value = st[key] || fallback;
+      select.onchange = () => update({ [key]: select.value });
+      row(text, select);
+    }
+    markerSelect('终点符号', 'endMarker', ov.name === 'tvPath' ? 'arrow' : 'none');
+    markerSelect('起点符号', 'startMarker', 'none');
+    const size = document.createElement('input');
+    size.type = 'range'; size.min = '6'; size.max = '18'; size.step = '1';
+    size.value = Math.max(6, Math.min(18, Number(st.markerSize) || 10));
+    const sizeRow = row('符号大小', size);
+    const sizeValue = document.createElement('output'); sizeValue.textContent = size.value;
+    sizeRow.append(sizeValue);
+    size.oninput = () => { sizeValue.textContent = size.value; update({ markerSize: Number(size.value) }); };
+    const nodes = document.createElement('input'); nodes.type = 'checkbox'; nodes.checked = Boolean(st.nodeMarker);
+    row('显示折点圆点', nodes);
+    nodes.onchange = () => update({ nodeMarker: nodes.checked });
+    pop.addEventListener('keydown', (ev) => {
+      if (ev.key !== 'Escape') return;
+      ev.preventDefault(); ev.stopPropagation();
+      _closeSbPop();
+      styleBarEl?.querySelector('.tv-sb-markers-btn')?.focus();
+    });
+    pop.addEventListener('focusout', (ev) => {
+      if (ev.relatedTarget && !pop.contains(ev.relatedTarget) && !ev.relatedTarget.closest?.('.tv-sb-markers-btn')) _closeSbPop();
+    });
+    _positionPop(pop, anchor, true); _outsideClose(pop, () => styleBarEl?.querySelector('.tv-sb-markers-btn'));
+    pop.querySelector('select').focus();
+  }
+
   function _openMoreMenu(anchor, selId, ov) {
     _closeSbPop();
     const menu = document.createElement('div'); menu.className = 'tv-sb-menu'; _sbPop = menu;
@@ -1616,7 +1706,8 @@
     if (!styleBarEl) return;
     const selId = CS.getSelectedOverlayId();
     const ov = selId ? CS.getChart()?.getOverlayById(selId) : null;
-    if (!ov) { styleBarEl.hidden = true; return; }
+    if (!ov) { styleBarEl.hidden = true; _closeSbPop(); return; }
+    if (_sbPop?.classList.contains('tv-sb-markers-pop') && _sbPop.dataset.overlayId !== selId) _closeSbPop();
 
     const st = buildStylePatch(ov, {}).extendData;
     const name = ov.name;
@@ -1700,6 +1791,17 @@
     lsBtn.onclick = () => _openLineStylePop(lsBtn, selId, st);
     styleBarEl.append(widthBtn, lsBtn, _sbDiv());
 
+    if (MULTI_POINT_TOOLS.has(name)) {
+      const markersBtn = document.createElement('button'); markersBtn.type = 'button';
+      markersBtn.className = 'tv-sb-ls-btn tv-sb-markers-btn';
+      markersBtn.textContent = '符号'; markersBtn.title = '端点与节点符号';
+      markersBtn.setAttribute('aria-label', '端点与节点符号');
+      markersBtn.setAttribute('aria-haspopup', 'dialog');
+      markersBtn.setAttribute('aria-expanded', String(Boolean(_sbPop?.classList.contains('tv-sb-markers-pop'))));
+      markersBtn.onclick = () => _openPathMarkersPop(markersBtn, selId, CS.getChart()?.getOverlayById(selId) || ov);
+      styleBarEl.append(markersBtn, _sbDiv());
+    }
+
     // ⚙ Settings
     const settingsBtn = document.createElement('button'); settingsBtn.type = 'button';
     settingsBtn.className = 'tv-sb-icon'; settingsBtn.title = '设置';
@@ -1772,6 +1874,12 @@
     styleBarEl.hidden = true;
     chartStageEl.append(styleBarEl);
 
+    drawingHintEl = document.createElement('div');
+    drawingHintEl.id = 'drawingHintPill';
+    drawingHintEl.hidden = true;
+    drawingHintEl.setAttribute('role', 'status');
+    chartStageEl.append(drawingHintEl);
+
     renderLeftSidebar();
     renderFloatingFavBar();
 
@@ -1838,8 +1946,25 @@
       }
     });
 
-    // Double-click finishes path / polyline drawing (each click of the double-click added a point).
-    document.getElementById('chart')?.addEventListener('dblclick', () => {
+    const chartEl = document.getElementById('chart');
+    let rightFinishGuardUntil = 0;
+    // KLineChart handles button 2 on mousedown, before contextmenu. Intercept it first.
+    chartEl?.addEventListener('mousedown', (ev) => {
+      if (ev.button === 2 && MULTI_POINT_TOOLS.has(ui.activeTool) && ui.inProgressId) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        rightFinishGuardUntil = performance.now() + 450;
+        if (!finishMultiPoint()) cancelTool();
+      }
+    }, true);
+    chartEl?.addEventListener('contextmenu', (ev) => {
+      if ((MULTI_POINT_TOOLS.has(ui.activeTool) && ui.inProgressId) || performance.now() < rightFinishGuardUntil) {
+        ev.preventDefault();
+        ev.stopPropagation();
+      }
+    }, true);
+    // Keep the library's native double-click completion, with a fallback for an active path.
+    chartEl?.addEventListener('dblclick', () => {
       if (MULTI_POINT_TOOLS.has(ui.activeTool) && ui.inProgressId) finishMultiPoint();
       else if (!MULTI_POINT_TOOLS.has(ui.activeTool) && !isDialogOpen()) {
         const selId = CS.getSelectedOverlayId();
@@ -1897,7 +2022,7 @@
       }
       syncSelectedStyleBar();
     });
-    CS.onEvent('overlayDeselected', () => { if (styleBarEl) styleBarEl.hidden = true; });
+    CS.onEvent('overlayDeselected', () => { if (styleBarEl) styleBarEl.hidden = true; _closeSbPop(); });
     CS.onEvent('overlayChanged', syncSelectedStyleBar);
     CS.onEvent('overlayRemoved', syncSelectedStyleBar);
     CS.onEvent('chartInited', () => {

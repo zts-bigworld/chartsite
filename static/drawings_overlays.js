@@ -80,6 +80,18 @@
     { r: 1.25,  enabled: false, color: '#2962ff', style: 'dashed' },
   ];
 
+  const PATH_MARKERS = [
+    { id: 'none', label: '无' },
+    { id: 'arrow', label: '实心箭头' },
+    { id: 'openArrow', label: '折线箭头' },
+    { id: 'dot', label: '实心圆点' },
+    { id: 'circle', label: '空心圆' },
+    { id: 'diamond', label: '菱形' },
+    { id: 'square', label: '方形' },
+    { id: 'star', label: '星形' },
+    { id: 'cross', label: '叉号' },
+  ];
+
   const STICKER_DEFS = [
     { id: 'arrowUp',   label: '向上箭头' },
     { id: 'arrowDown', label: '向下箭头' },
@@ -369,6 +381,47 @@
     ];
   }
 
+  function buildPathMarkerFigures(type, from, to, size, color, lineWidth) {
+    if (type === 'none' || !to) return [];
+    const dx = to.x - from.x, dy = to.y - from.y;
+    const length = Math.hypot(dx, dy);
+    const ux = length > 0 ? dx / length : 1;
+    const uy = length > 0 ? dy / length : 0;
+    const point = (along, across) => ({ x: to.x + ux * along - uy * across, y: to.y + uy * along + ux * across });
+    const polygon = (coordinates) => ({ type: 'polygon', attrs: { coordinates }, styles: { style: 'fill', color } });
+    const line = (coordinates) => ({ type: 'line', attrs: { coordinates }, styles: { style: 'solid', color, size: lineWidth } });
+    switch (type) {
+      case 'arrow': return [polygon([to, point(-size, size * 0.45), point(-size, -size * 0.45)])];
+      case 'openArrow': return [line([point(-size, size * 0.45), to, point(-size, -size * 0.45)])];
+      case 'dot':
+      case 'circle': return [{ type: 'circle', attrs: { x: to.x, y: to.y, r: size * (type === 'dot' ? 0.36 : 0.38) }, styles: type === 'dot'
+        ? { style: 'fill', color }
+        : { style: 'stroke_fill', color: '#FFFDEA', borderColor: color, borderSize: lineWidth, borderStyle: 'solid' } }];
+      case 'diamond': return [polygon([point(size * 0.5, 0), point(0, size * 0.5), point(-size * 0.5, 0), point(0, -size * 0.5)])];
+      case 'square': return [polygon([point(size * 0.38, size * 0.38), point(-size * 0.38, size * 0.38), point(-size * 0.38, -size * 0.38), point(size * 0.38, -size * 0.38)])];
+      case 'star': return [polygon(Array.from({ length: 10 }, (_, i) => {
+        const angle = i * Math.PI / 5;
+        const radius = size * (i % 2 === 0 ? 0.5 : 0.22);
+        return point(Math.cos(angle) * radius, Math.sin(angle) * radius);
+      }))];
+      case 'cross': return [line([point(-size * 0.35, -size * 0.35), point(size * 0.35, size * 0.35)]), line([point(-size * 0.35, size * 0.35), point(size * 0.35, -size * 0.35)])];
+      default: return [];
+    }
+  }
+
+  function pathMarkerFigures(coordinates, st, defaultEnd) {
+    const ext = st.ext;
+    const size = Math.max(6, Math.min(20, Number(ext.markerSize) || 10));
+    const figs = [
+      ...buildPathMarkerFigures(ext.startMarker || 'none', coordinates[1], coordinates[0], size, st.color, st.lineWidth),
+      ...buildPathMarkerFigures(ext.endMarker || defaultEnd, coordinates.at(-2), coordinates.at(-1), size, st.color, st.lineWidth),
+    ];
+    if (Boolean(ext.nodeMarker)) {
+      coordinates.slice(1, -1).forEach((p) => figs.push({ type: 'circle', attrs: { x: p.x, y: p.y, r: Math.max(2.5, size * 0.28) }, styles: { style: 'fill', color: st.color } }));
+    }
+    return figs;
+  }
+
   klinecharts.registerOverlay({
     name: 'tvPath',
     totalStep: 50,
@@ -379,14 +432,7 @@
       if (coordinates.length < 2) return [];
       const st = resolveStyle(overlay);
       const figs = [{ type: 'line', attrs: { coordinates }, styles: lineStyleObj(st) }];
-      const head = arrowHead(coordinates.at(-2), coordinates.at(-1), 9);
-      if (head) {
-        figs.push({
-          type: 'polygon',
-          attrs: { coordinates: head },
-          styles: { style: 'fill', color: st.color },
-        });
-      }
+      figs.push(...pathMarkerFigures(coordinates, st, 'arrow'));
       return figs;
     },
   });
@@ -2539,7 +2585,10 @@
     return figs;
   });
 
-  reg('tvPolyline', 50, 2, ({ overlay }, c) => [lineFig(c, stLine(st0(overlay)))]);
+  reg('tvPolyline', 50, 2, ({ overlay }, c) => {
+    const st = st0(overlay);
+    return [lineFig(c, stLine(st)), ...pathMarkerFigures(c, st, 'none')];
+  });
   function st0(overlay) { return resolveStyle(overlay, '#2962ff'); }
 
   reg('tvArc', 4, 2, ({ overlay }, c) => {
@@ -3264,7 +3313,7 @@
       const ext = st.ext;
       const v0 = pts[0].value, v1 = pts[1].value, span = v0 - v1;
       const reversed   = Boolean(ext.reverse);
-      const extDir     = ext.extend || 'none';
+      const extDir     = ext.extend || 'right';
       const extLeft    = extDir === 'left'  || extDir === 'both';
       const extRight   = extDir === 'right' || extDir === 'both';
       const showTrend  = ext.showTrendLine !== false;
@@ -3326,18 +3375,18 @@
       const c2 = coordinates[2];
       const baseMove = pts[1].value - pts[0].value;
       const yMove    = coordinates[1].y - coordinates[0].y;
-      const extDir = ext.extend || 'none';
+      const extDir = ext.extend || 'right';
       const extLeft = extDir === 'left' || extDir === 'both';
       const extRight = extDir === 'right' || extDir === 'both';
-      const x1 = extLeft ? 0 : Math.min(coordinates[0].x, coordinates[1].x, c2.x);
-      const x2 = extRight ? bounding.width : Math.max(coordinates[0].x, coordinates[1].x, c2.x);
+      const x1 = extLeft ? 0 : c2.x;
+      const x2 = extRight ? bounding.width : (extLeft ? c2.x : Math.min(bounding.width - 10, Math.max(c2.x + 180, c2.x)));
       const showBg    = ext.showBackground !== false;
       const bgAlpha   = ext.fillAlpha == null ? 8 : st.fillAlpha;
       const useSingle = Boolean(ext.useSingleColor);
       const singleCol = normalizeHex(ext.singleColor, st.color);
       const showPrice = ext.showPrice !== false;
       const levelFmt  = ext.levelFormat || 'value';
-      const labelH    = ext.labelAlignH || 'center';
+      const labelH    = ext.labelAlignH || 'left';
       const labelV    = ext.labelAlignV || 'bottom';
       const rawLevels = Array.isArray(ext.levels) ? ext.levels : DEFAULT_FIB_EXT_LEVELS;
       const activeLevels = rawLevels.filter((lv) => lv.enabled !== false);
@@ -3376,7 +3425,7 @@
       const ext = st.ext;
       const pts = overlay.points || [];
       if (!Number.isFinite(pts[0]?.value) || !Number.isFinite(pts[1]?.value)) return [];
-      const extDir   = ext.extend || 'both';
+      const extDir   = ext.extend || 'right';
       const extLeft  = extDir === 'left'  || extDir === 'both';
       const extRight = extDir === 'right' || extDir === 'both';
       const showBg   = ext.showBackground !== false;
@@ -3395,9 +3444,10 @@
         const col     = useSingle ? singleCol : normalizeHex(lv.color, st.color);
         const lvStyle = lv.style || (lv.r === 0 || lv.r === 1 ? 'solid' : 'dashed');
         const lvWidth = (lv.r === 0 || lv.r === 1) ? Math.max(1.2, st.lineWidth) : 1;
-        const shiftY0 = (c2.y - c0.y) * lv.r;
-        const val1    = Number.isFinite(v2) ? v1 + (v2 - v0) * lv.r : v1;
-        const y1      = levelY(yAxis, val1, c1.y + (c2.y - c0.y) * lv.r);
+        const r       = ext.reverse ? -lv.r : lv.r;
+        const shiftY0 = (c2.y - c0.y) * r;
+        const val1    = Number.isFinite(v2) ? v1 + (v2 - v0) * r : v1;
+        const y1      = levelY(yAxis, val1, c1.y + (c2.y - c0.y) * r);
         const p0s = { x: c0.x, y: c0.y + shiftY0 };
         const p1s = { x: c1.x, y: y1 };
         const [ls, le] = clampedLineCoords(p0s, p1s, bounding, extLeft, extRight);
@@ -3550,6 +3600,7 @@
     DEFAULT_FIB_RET_LEVELS,
     DEFAULT_FIB_EXT_LEVELS,
     DEFAULT_CHANNEL_LEVELS,
+    PATH_MARKERS,
     STICKER_DEFS,
     TOOLS_META,
     DRAWING_GROUPS,

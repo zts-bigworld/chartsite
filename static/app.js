@@ -542,6 +542,7 @@
         if (isTransientOverlay(ev?.overlay)) return;
         emitEvent('overlayDoubleClick', ev);
       },
+      onRightClick: ({ overlay }) => Boolean(overlay?.isDrawing?.()),
       onDrawEnd: upsert,
       onPressedMoveEnd: upsert,
       onRemoved: ({ overlay }) => {

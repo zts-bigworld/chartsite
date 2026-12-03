@@ -15,6 +15,7 @@
   const POSITION_TOOLS= new Set(['tvLongPosition','tvShortPosition','tvForecast','tvPriceMeasure','tvDateRangeMeasure','tvDateAndPriceMeasure']);
   const VOLUME_TOOLS  = new Set(['tvVolumeProfile','tvAnchoredVWAP','tvFixedRangeVolumeProfile']);
   const SHAPE_TOOLS   = new Set(['tvRect','tvCircle','tvEllipse','tvTriangle','tvArc','tvArrow','tvCallout','tvPath','tvPolyline','tvWave']);
+  const PATH_TOOLS    = new Set(['tvPath','tvPolyline']);
   const STICKER_TOOLS = new Set(['tvSticker']);
   const TEXT_TOOLS    = new Set(['tvText','tvNote','tvBalloon','tvGhostFeed','tvCallout']);
   const HIDE_TEXT_TAB = new Set(['tvBrush','tvHighlighter','tvSticker','tvPriceLabel']);
@@ -186,6 +187,7 @@
     if(POSITION_TOOLS.has(n)) { _positionStyles(ov,p); return; }
     if(VOLUME_TOOLS.has(n))   { _volumeStyles(ov,p);   return; }
     if(STICKER_TOOLS.has(n))  { _stickerStyles(ov,p);  return; }
+    if(PATH_TOOLS.has(n))     { _pathStyles(ov,p);     return; }
     if(n==='tvRect')         { _rectStyles(ov,p);     return; }
     _defaultStyles(ov,p);
   }
@@ -233,7 +235,7 @@
     p.append(hr);
 
     // Extension
-    p.append(_row('延伸',_sel([['none','不延长'],['right','向右延长线'],['left','向左延长线'],['both','双向延长线']],E.extend||'none',v=>patch({extend:v}))));
+    p.append(_row('延伸',_sel([['none','不延长'],['right','向右延长线'],['left','向左延长线'],['both','双向延长线']],E.extend||'right',v=>patch({extend:v}))));
 
     // 2-column fib level grid
     const grid=_el('div','tv-ds-fib-grid');
@@ -321,6 +323,27 @@
     const bgSw=_swatch(E.singleColor||E.color||'#2962ff',c=>patch({singleColor:c,color:c})); bgSw.classList.add('tv-ds-checker-swatch');
     const bgA=_alphaSlider(_fillOpacity(E,0.10),v=>patch({fillAlpha:Math.round(v*100)}));
     bgR.append(bgCb,bgL,bgSw,bgA); p.append(bgR);
+  }
+
+  /* ---- Path ---- */
+  function _pathStyles(ov,p) {
+    const E=JSON.parse(JSON.stringify(ov.extendData||{}));
+    const st=D.resolveStyle(ov);
+    function patch(x){Object.assign(E,x);_live(E);}
+    p.append(_row('颜色',_swatch(st.color,c=>patch({color:c}))));
+    p.append(_row('线宽',_wSel(st.lineWidth,w=>patch({lineWidth:w}))));
+    p.append(_row('线型',_lsSel(st.lineStyle,v=>patch({lineStyle:v}))));
+    const markers=D.PATH_MARKERS.map(({id,label})=>[id,label]);
+    const end=_sel(markers,E.endMarker||(ov.name==='tvPath'?'arrow':'none'),v=>patch({endMarker:v}));
+    end.setAttribute('aria-label','终点符号');
+    p.append(_row('终点符号',end));
+    const start=_sel(markers,E.startMarker||'none',v=>patch({startMarker:v}));
+    start.setAttribute('aria-label','起点符号');
+    p.append(_row('起点符号',start));
+    const size=_numInput(E.markerSize??10,6,18,1,v=>patch({markerSize:Math.max(6,Math.min(18,v))}));
+    size.setAttribute('aria-label','符号大小');
+    p.append(_row('符号大小',size));
+    p.append(_checkRow('显示折点圆点',!!E.nodeMarker,v=>patch({nodeMarker:v})));
   }
 
   /* ---- Default ---- */

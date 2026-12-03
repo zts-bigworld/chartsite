@@ -2008,6 +2008,27 @@ body.tv-workspace .tv-sb-popover, .tv-sb-popover {
 .tv-sb-pop-alpha-fill { position: absolute; inset: 0; background: linear-gradient(to right, transparent, #2962ff); pointer-events: none; }
 .tv-sb-pop-alpha-rng { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; margin: 0; }
 .tv-sb-line-pop { min-width: 120px; }
+.tv-sb-markers-pop {
+  position: fixed; z-index: var(--z-menu, 46); width: 248px;
+  max-width: calc(100vw - 16px); max-height: calc(100dvh - 16px); overflow: auto;
+}
+.tv-sb-markers-pop > strong { display: block; padding: 4px 5px 8px; font-size: 12px; color: #434651; }
+.tv-sb-marker-row { display: flex; align-items: center; gap: 8px; min-height: 36px; padding: 3px 5px; font-size: 12px; }
+.tv-sb-marker-row > span { flex: 1; white-space: nowrap; }
+.tv-sb-marker-row select { width: 112px; min-height: 28px; padding: 3px 5px; border: 1px solid #d1d4dc; border-radius: 4px; background: #fff; color: #131722; }
+.tv-sb-marker-row input[type="range"] { width: 84px; min-width: 0; margin: 0; accent-color: #2962ff; }
+.tv-sb-marker-row input[type="checkbox"] { accent-color: #2962ff; }
+.tv-sb-marker-row output { width: 20px; text-align: right; color: #434651; }
+.tv-sb-markers-pop :is(select, input):focus-visible { outline: 2px solid var(--focus, #1848cc); outline-offset: 2px; }
+#drawingHintPill {
+  position: absolute; left: 50%; bottom: 42px; transform: translateX(-50%);
+  z-index: var(--z-floating, 24); pointer-events: none;
+  max-width: calc(100% - 32px); width: max-content; padding: 7px 14px;
+  border: 1px solid #e2dcc6; border-radius: 999px; background: #FFFDEA;
+  box-shadow: 0 3px 12px rgba(19,23,34,.09); color: #434651;
+  font-size: 12px; line-height: 1.5; text-align: center;
+}
+#drawingHintPill[hidden] { display: none; }
 .tv-sb-pop-w-btn,.tv-sb-pop-ls-btn { height: 26px; padding: 0 4px; border: 1px solid #d1d4dc; border-radius: 4px; background: #fff; color: #131722; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; }
 .tv-sb-pop-w-btn:hover,.tv-sb-pop-ls-btn:hover { border-color: #2962ff; }
 .tv-sb-pop-w-btn.on,.tv-sb-pop-ls-btn.on { border-color: #2962ff; background: #eaf0ff; color: #2962ff; }
