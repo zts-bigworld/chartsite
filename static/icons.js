@@ -66,6 +66,13 @@
     portfolio: '<rect x="2" y="6" width="16" height="12" rx="1.5"/><path d="M7 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2M2 10h16"/>',
     journal: '<rect x="5" y="2" width="11" height="16" rx="1"/><path d="M4 2a2 2 0 0 0 0 16"/><path d="M9 7h4M9 10h4M9 13h2"/>',
     backup: '<path d="M5.5 15a4 4 0 0 1-.5-8 5 5 0 0 1 10 0 3.5 3.5 0 0 1-.5 7"/><path d="M10 11v6m-3-3 3 3 3-3"/>',
+    layout1: '<rect x="2.5" y="2.5" width="15" height="15" rx="1.5"/>',
+    layout2h: '<rect x="2.5" y="2.5" width="6.5" height="15" rx="1.5"/><rect x="11" y="2.5" width="6.5" height="15" rx="1.5"/>',
+    layout2v: '<rect x="2.5" y="2.5" width="15" height="6.5" rx="1.5"/><rect x="2.5" y="11" width="15" height="6.5" rx="1.5"/>',
+    layout4: '<rect x="2.5" y="2.5" width="6.5" height="6.5" rx="1"/><rect x="11" y="2.5" width="6.5" height="6.5" rx="1"/><rect x="2.5" y="11" width="6.5" height="6.5" rx="1"/><rect x="11" y="11" width="6.5" height="6.5" rx="1"/>',
+    layout6: '<rect x="2" y="2.5" width="4.7" height="6.5" rx="1"/><rect x="7.65" y="2.5" width="4.7" height="6.5" rx="1"/><rect x="13.3" y="2.5" width="4.7" height="6.5" rx="1"/><rect x="2" y="11" width="4.7" height="6.5" rx="1"/><rect x="7.65" y="11" width="4.7" height="6.5" rx="1"/><rect x="13.3" y="11" width="4.7" height="6.5" rx="1"/>',
+    arrowLeft: '<path d="m10 17-7-7 7-7M3 10h14"/>',
+    pathMarker: '<polyline points="2 15 7 7 12 11 17 4"/><polygon points="17 4 13 3 15 7" fill="currentColor" stroke="none"/>',
   };
 
   /**

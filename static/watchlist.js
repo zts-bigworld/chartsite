@@ -206,7 +206,7 @@
       ${filter&&view.mode==='self'?`<button class="wl-filter-active" data-action="filter">彩旗筛选：${esc({red:'红色',orange:'橙色',green:'绿色',blue:'蓝色',purple:'紫色',none:'无彩旗'}[filter])}<span>清除</span></button>`:''}
       <div class="wl-columns">${[['symbol','商品'],['price','最新价'],['change','涨跌'],['changePct','涨跌%']].map(([key,label])=>`<button data-sort="${key}" aria-label="${label}：${sort.key===key&&sort.dir?(sort.dir===1?'升序':'降序'):'默认顺序'}，点击切换排序">${label}${sort.key===key&&sort.dir?svg(sort.dir===1?'up':'down'):''}</button>`).join('')}</div>
       <div class="wl-scroll">${list.sections.map(section=>`<section class="wl-section" data-section="${esc(section.id)}"><div class="wl-section-head"><button class="wl-section-toggle" data-action="collapse" aria-expanded="${!section.collapsed}">${svg(section.collapsed?'right':'down')}<span>${esc(section.name)}</span><small>${section.items.length}</small></button><button class="wl-section-more" data-action="sectionMenu" title="分组菜单" aria-label="${esc(section.name)}分组菜单">${svg('more')}</button></div>${section.collapsed?'':visibleItems(section).map(item=>row(item,section)).join('')}${!section.collapsed&&!section.items.length?'<div class="wl-empty-group">拖入品种或点击上方添加</div>':''}</section>`).join('')}${!list.sections.length?'<div class="wl-empty">清单还没有分组<button data-action="group">添加分组</button></div>':''}</div>
-      </div><div class="wl-detail-resizer" role="separator" aria-orientation="horizontal" tabindex="0" title="上下拖动调整详情面板高度"><div class="wl-detail-resizer-bar"><div class="wl-detail-resizer-handle"></div></div><button class="wl-detail-resizer-toggle" type="button" title="折叠/展开详情" aria-label="折叠/展开详情面板">⌃</button></div>
+      </div><div class="wl-detail-resizer" role="separator" aria-orientation="horizontal" tabindex="0" title="上下拖动调整详情面板高度"><div class="wl-detail-resizer-bar"><div class="wl-detail-resizer-handle"></div></div><button class="wl-detail-resizer-toggle" type="button" title="折叠/展开详情" aria-label="折叠/展开详情面板">${window.ChartSiteIcons ? window.ChartSiteIcons.svg(detailHeight <= 52 ? 'chevronUp' : 'chevronDown', 13) : (detailHeight <= 52 ? '↑' : '↓')}</button></div>
       <div class="wl-detail${detailHeight <= 52 ? ' wl-detail-compact' : ''}" style="height:${detailHeight}px"></div>`;
     if (previousDetail) panel.querySelector('.wl-detail').replaceWith(previousDetail);
     applyDetailHeight();
@@ -219,6 +219,12 @@
     if(view.mode==='preset')panel.querySelector('.wl-scroll').innerHTML=presetRows();
     panel.querySelector('.wl-preset-groups .active')?.scrollIntoView({block:'nearest',inline:'nearest'});
     renderDetail();
+    // Wire scroll listener for sticky heading cue
+    const detailEl = panel.querySelector('.wl-detail');
+    if (detailEl && !detailEl._scrollWired) {
+      detailEl._scrollWired = true;
+      detailEl.addEventListener('scroll', function() { updateDetailScrollClasses(detailEl); }, { passive: true });
+    }
     if (detailFocused && focus.isConnected) focus.focus({preventScroll:true});
     else if(focusKey)Array.from(panel.querySelectorAll('[data-'+focusKey+']')).find(el=>el.dataset[focusKey]===focusValue)?.focus({preventScroll:true});
     scheduleQuotes();
@@ -869,6 +875,18 @@
     detailHeight = clampDetailHeight(height);
     detail.style.height = detailHeight + 'px';
     detail.classList.toggle('wl-detail-compact', detailHeight <= 52);
+    updateDetailScrollClasses(detail);
+    // Update resizer toggle icon dynamically
+    const toggleBtn = panel.querySelector('.wl-detail-resizer-toggle');
+    if (toggleBtn && window.ChartSiteIcons) {
+      toggleBtn.innerHTML = window.ChartSiteIcons.svg(detailHeight <= 52 ? 'chevronUp' : 'chevronDown', 13);
+    }
+  }
+
+  function updateDetailScrollClasses(detail) {
+    if (!detail) return;
+    detail.classList.toggle('is-scrolled', detail.scrollTop > 4);
+    detail.classList.toggle('has-overflow-bottom', detail.scrollTop + detail.clientHeight < detail.scrollHeight - 6);
   }
 
   function onPanelWheel(event) {

@@ -31,6 +31,7 @@
   let _ovId = null;
   let _snap = null;
   let _tab  = 'styles';
+  let _prevFocus = null;
 
   /* ---- timestamp ↔ datetime-local ---- */
   function _tsToInput(ts) {
@@ -71,14 +72,30 @@
     _ovId=overlayId;
     _snap={ extendData:JSON.parse(JSON.stringify(ov.extendData||{})), styles:JSON.parse(JSON.stringify(ov.styles||{})) };
     _tab=initialTab;
+    _prevFocus = document.activeElement;
     if (!_dlg) {
       _dlg=document.createElement('dialog'); _dlg.className='tv-ds-dialog';
-      _dlg.addEventListener('keydown',e=>{ if(e.key==='Escape'){e.preventDefault();_cancelClose();}});
+      _dlg.setAttribute('role','dialog');
+      _dlg.setAttribute('aria-modal','true');
+      _dlg.setAttribute('aria-labelledby','tvDsDialogTitle');
+      _dlg.addEventListener('keydown',e=>{
+        if(e.key==='Escape'){e.preventDefault();_cancelClose();return;}
+        if(e.key==='Tab'){
+          const focusable=[..._dlg.querySelectorAll('button:not([disabled]),input:not([disabled]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex="-1"])')];
+          if(!focusable.length) return;
+          const first=focusable[0], last=focusable[focusable.length-1];
+          if(e.shiftKey&&document.activeElement===first){e.preventDefault();last.focus();}
+          else if(!e.shiftKey&&document.activeElement===last){e.preventDefault();first.focus();}
+        }
+      });
       _dlg.addEventListener('click',e=>{ if(e.target===_dlg) _cancelClose(); });
       document.body.append(_dlg);
     }
     _render(ov);
     if (!_dlg.open) _dlg.showModal();
+    // Focus first focusable control
+    const firstFocusable=_dlg.querySelector('button:not([disabled]),input:not([disabled]),select:not([disabled]),textarea:not([disabled])');
+    if(firstFocusable) setTimeout(()=>firstFocusable.focus({preventScroll:true}),30);
   }
 
   function _cancelClose() {
@@ -89,8 +106,14 @@
       CS.updateOverlay(_ovId,{extendData:_snap.extendData,styles:_snap.styles});
     }
     _dlg?.close(); _ovId=null; _snap=null;
+    if(_prevFocus?.isConnected) try{_prevFocus.focus({preventScroll:true});}catch(_){}
+    _prevFocus=null;
   }
-  function _okClose() { _dlg?.close(); _ovId=null; _snap=null; }
+  function _okClose() {
+    _dlg?.close(); _ovId=null; _snap=null;
+    if(_prevFocus?.isConnected) try{_prevFocus.focus({preventScroll:true});}catch(_){}
+    _prevFocus=null;
+  }
 
   /* ================================================================= Render ================================================================= */
   function _render(ov) {
@@ -100,6 +123,7 @@
     /* Header */
     const hdr=_el('div','tv-ds-header');
     const titleSpan=_el('span','tv-ds-title');
+    titleSpan.id='tvDsDialogTitle';
     titleSpan.textContent=ov.extendData?.title||D.TOOLS_META[ov.name]?.label||ov.name;
     const renameBtn=_btn('tv-ds-rename-btn','重命名'); renameBtn.innerHTML=window.ChartSiteIcons?.svg('edit',13)||D.iconSvg('editText',13)||'<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M11 2.5 13.5 5 5.5 13H3v-2.5z"/></svg>';
     renameBtn.onclick=()=>_inlineRename(ov,titleSpan,renameBtn);
@@ -508,7 +532,7 @@
     menu.append(_sep());
     item('恢复出厂默认',()=>{const d=rdDef();delete d[ov.name];svDef(d);},true);
     const rect=evt.currentTarget.getBoundingClientRect();
-    menu.style.cssText=`position:fixed;left:${rect.left}px;bottom:${innerHeight-rect.top+4}px;z-index:100002`;
+    menu.style.cssText=`position:fixed;left:${rect.left}px;bottom:${innerHeight-rect.top+4}px;z-index:${Number(getComputedStyle(document.documentElement).getPropertyValue('--z-palette').trim())||92}`;
     _dlg.append(menu);
     setTimeout(()=>{document.addEventListener('pointerdown',function h(e){if(!menu.contains(e.target)){menu.remove();document.removeEventListener('pointerdown',h);}});},0);
   }

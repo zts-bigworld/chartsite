@@ -293,18 +293,18 @@
     var btns = document.createElement('div');
     btns.className = 'wsp-layout-grid';
     var modes = [
-      { id: '1',  label: '\u5355\u56fe' },
-      { id: '2h', label: '\u5de6\u53f3' },
-      { id: '2v', label: '\u4e0a\u4e0b' },
-      { id: '4',  label: '\u56db\u5c4f' },
-      { id: '6',  label: '\u516d\u5c4f' },
+      { id: '1',  label: '\u5355\u56fe', icon: 'layout1'  },
+      { id: '2h', label: '\u5de6\u53f3', icon: 'layout2h' },
+      { id: '2v', label: '\u4e0a\u4e0b', icon: 'layout2v' },
+      { id: '4',  label: '\u56db\u5c4f', icon: 'layout4'  },
+      { id: '6',  label: '\u516d\u5c4f', icon: 'layout6'  },
     ];
     modes.forEach(function (m) {
       var b = document.createElement('button');
       b.type = 'button';
       b.dataset.mode = m.id;
       b.className = 'wsp-layout-btn' + (splitState.mode === m.id ? ' active' : '');
-      b.innerHTML = svgI('layoutGrid', 18) + '<span>' + esc(m.label) + '</span>';
+      b.innerHTML = svgI(m.icon, 18) + '<span>' + esc(m.label) + '</span>';
       b.onclick = function () { switchSplitMode(m.id); hideLayoutPopover(); };
       btns.appendChild(b);
     });
@@ -568,7 +568,12 @@
     var shortSym = st.symbol ? st.symbol.split(':').pop() : '\u2014';
     var iv = st.interval || '\u2014';
     var exitBtn = $('zenExitBtn');
-    if (exitBtn) exitBtn.textContent = shortSym + ' \u00b7 ' + iv + ' | \u9000\u51fa\u4e13\u6ce8 (Alt+Z / Esc)';
+    if (exitBtn) {
+      var labelSpan = exitBtn.querySelector('.zen-label');
+      var labelText = shortSym + ' \u00b7 ' + iv + ' | \u9000\u51fa\u4e13\u6ce8 (Esc)';
+      if (labelSpan) labelSpan.textContent = labelText;
+      else exitBtn.textContent = labelText;
+    }
   }
 
   function toggleZenMode() {
@@ -678,7 +683,16 @@
       pill.className = 'mtf-pill' + (cls ? ' ' + cls : '') + (status === 'unsupported' ? ' unsupported' : '');
       pill.title = p.iv + ' \u00b7 ' + tipText;
       pill.setAttribute('aria-label', p.iv + ' \u00b7 ' + tipText);
-      pill.innerHTML = '<span class="mtf-dot"></span><span>' + esc(p.label) + '</span>';
+
+      var dirHtml = '';
+      if (status === 'bull_full' || status === 'bull_pre') {
+        dirHtml = '<span class="mtf-dir" aria-hidden="true">\u25b2</span>';
+      } else if (status === 'bear_full' || status === 'bear_pre') {
+        dirHtml = '<span class="mtf-dir" aria-hidden="true">\u25bc</span>';
+      } else if (status === 'neutral') {
+        dirHtml = '<span class="mtf-dir" aria-hidden="true">\u00b7</span>';
+      }
+      pill.innerHTML = '<span class="mtf-dot"></span>' + dirHtml + '<span>' + esc(p.label) + '</span>';
 
       if (status !== 'unsupported') {
         pill.onclick = function () { window.ChartSite.setInterval && window.ChartSite.setInterval(p.iv); };
@@ -764,16 +778,25 @@
   function handleRealtimeQuotes(items) {
     var CS = window.ChartSite;
     CS.emitEvent && CS.emitEvent('realtimeQuotes', items);
-    /* update WS dot title */
+    /* update WS status text */
     var dot = $('wsStatusDot');
     if (dot) dot.title = 'WS \u5b9e\u65f6\u76f4\u8fde \u00b7 ' + items.length + ' \u6761';
+    var txt = $('wsStatusText');
+    if (txt) txt.textContent = '\u5b9e\u65f6';
+    var badge = $('wsStatusBadge');
+    if (badge) badge.classList.add('is-connected');
   }
 
   function updateWsDot(connected) {
     var dot = $('wsStatusDot');
-    if (!dot) return;
-    dot.className = connected ? 'ws-dot connected' : 'ws-dot';
-    dot.title = connected ? 'WS \u5b9e\u65f6\u76f4\u8fde' : 'WS \u672a\u8fde\u63a5';
+    if (dot) {
+      dot.className = connected ? 'ws-dot connected' : 'ws-dot';
+      dot.title = connected ? 'WS \u5b9e\u65f6\u76f4\u8fde' : 'WS \u672a\u8fde\u63a5';
+    }
+    var txt = $('wsStatusText');
+    if (txt) txt.textContent = connected ? '\u5b9e\u65f6' : '\u79bb\u7ebf';
+    var badge = $('wsStatusBadge');
+    if (badge) badge.classList.toggle('is-connected', connected);
   }
 
   /* ═══════════════════════════════════════════════════════════════════
@@ -1047,22 +1070,41 @@
     /* Always inject cmdPaletteTrigger if absent */
     if (!$('cmdPaletteTrigger')) {
       var cmdBtn = mkBtn('cmdPaletteTrigger', 'command', '\u5168\u5c40\u547d\u4ee4\u9762\u677f (Ctrl+K)');
-      cmdBtn.onclick = function () { openCommandPalette(); };
       if (spacer) toolbar.insertBefore(cmdBtn, spacer);
       else toolbar.appendChild(cmdBtn);
     }
+    var cmdTrigger = $('cmdPaletteTrigger');
+    if (cmdTrigger && !cmdTrigger._wspWired) {
+      cmdTrigger.onclick = function () { openCommandPalette(); };
+      cmdTrigger._wspWired = true;
+    }
 
-    /* WS dot */
-    if (!$('wsStatusDot')) {
-      var wsDot = document.createElement('span');
-      wsDot.id = 'wsStatusDot'; wsDot.className = 'ws-dot'; wsDot.title = 'WS \u672a\u8fde\u63a5';
-      var statusEl = $('status');
-      if (statusEl && statusEl.parentNode) {
-        statusEl.parentNode.insertBefore(wsDot, statusEl.nextSibling);
+    /* WS status badge and dot */
+    if (!$('wsStatusBadge')) {
+      var wsBadge = document.createElement('span');
+      wsBadge.id = 'wsStatusBadge';
+      var wsDotEl = document.createElement('span');
+      wsDotEl.id = 'wsStatusDot'; wsDotEl.className = 'ws-dot'; wsDotEl.setAttribute('aria-hidden', 'true');
+      var wsTextEl = document.createElement('span');
+      wsTextEl.id = 'wsStatusText'; wsTextEl.textContent = '\u79bb\u7ebf';
+      wsBadge.setAttribute('role', 'status');
+      wsBadge.appendChild(wsDotEl);
+      wsBadge.appendChild(wsTextEl);
+      var statusEl2 = $('status');
+      if (statusEl2 && statusEl2.parentNode) {
+        statusEl2.parentNode.insertBefore(wsBadge, statusEl2.nextSibling);
       } else if (spacer) {
-        toolbar.insertBefore(wsDot, spacer);
+        toolbar.insertBefore(wsBadge, spacer);
       } else {
-        toolbar.appendChild(wsDot);
+        toolbar.appendChild(wsBadge);
+      }
+    } else if (!$('wsStatusDot')) {
+      /* badge exists in HTML but dot/text are inside it */
+      var existingBadge = $('wsStatusBadge');
+      if (!existingBadge.querySelector('#wsStatusDot')) {
+        var wsDot2 = document.createElement('span');
+        wsDot2.id = 'wsStatusDot'; wsDot2.className = 'ws-dot'; wsDot2.setAttribute('aria-hidden', 'true');
+        existingBadge.prepend(wsDot2);
       }
     }
   }
@@ -1079,7 +1121,10 @@
     if ($('zenExitBtn')) return;
     var btn = document.createElement('button');
     btn.type = 'button'; btn.id = 'zenExitBtn';
-    btn.textContent = '\u9000\u51fa\u4e13\u6ce8\u6a21\u5f0f (Alt+Z)';
+    var labelSpan = document.createElement('span');
+    labelSpan.className = 'zen-label';
+    labelSpan.textContent = '\u9000\u51fa\u4e13\u6ce8 (Alt+Z)';
+    btn.appendChild(labelSpan);
     btn.onclick = function () { toggleZenMode(); };
     document.body.appendChild(btn);
   }

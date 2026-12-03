@@ -4,13 +4,13 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>全球图表 · CHART</title>
-<link rel="stylesheet" href="/static/style.css?v=12">
+<link rel="stylesheet" href="/static/style.css?v=31">
 </head>
 <body>
 <header class="bar">
   <div class="row">
     <div class="brand">CHART</div>
-    <a class="global-link" href="/">← 本地图表</a>
+    <a class="global-link" href="/"><svg width="14" height="14" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m10 17-7-7 7-7M3 10h14"/></svg> 本地图表</a>
     <div class="seg" id="globalMarkets" aria-label="市场示例">
       <button type="button" data-symbol="NASDAQ:AAPL">美股</button>
       <button type="button" data-symbol="HKEX:700">港股</button>
@@ -25,7 +25,7 @@
       <button type="button" data-symbol="BINANCE:BTCUSDT">数字币</button>
     </div>
     <div class="spacer"></div>
-    <a class="global-link" id="globalExternal" href="https://www.tradingview.com/chart/" target="_blank" rel="noopener noreferrer">在 TradingView 打开 ↗</a>
+    <a class="global-link" id="globalExternal" href="https://www.tradingview.com/chart/" target="_blank" rel="noopener noreferrer">在 TradingView 打开 <svg width="14" height="14" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 2.5h6.5V9M17.5 2.5 9 11M7 4H3v13h13v-5"/></svg></a>
   </div>
 </header>
 <main class="global-chart" id="globalChart">
@@ -35,6 +35,7 @@
   <span>点图表左上角的代码搜索更多品种</span>
   <span>行情与延迟由 TradingView 和交易所决定 · 图表数据和画线不存入本站</span>
 </footer>
-<script src="/static/global.js?v=2"></script>
+<script src="/static/icons.js?v=5"></script>
+<script src="/static/global.js?v=3"></script>
 </body>
 </html>

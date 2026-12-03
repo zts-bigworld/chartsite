@@ -67,6 +67,18 @@
     var r = parseInt(hex.slice(1,3),16), g = parseInt(hex.slice(3,5),16), b = parseInt(hex.slice(5,7),16);
     return (0.299*r + 0.587*g + 0.114*b) > 128 ? '#131722' : '#fff';
   }
+  /**
+   * Render warm-cream shimmer skeleton rows for initial loading states.
+   * @param {number} rows - Number of shimmer bars to render
+   */
+  function skeletonHtml(rows) {
+    var widths = ['wide', 'mid', 'narrow', 'wide', 'mid'];
+    var html = '<div class="qh-skel-wrap">';
+    for (var i = 0; i < (rows || 4); i++) {
+      html += '<div class="qh-skel-row ' + widths[i % widths.length] + '"></div>';
+    }
+    return html + '</div>';
+  }
   function csApi(url, opts) {
     var CS = window.ChartSite;
     if (CS && CS.api) return CS.api(url, opts);
@@ -289,7 +301,7 @@
     var chartWrap = ce('div', 'qh-svg-wrap');
     chartWrap.id = 'btChartWrap';
     chartWrap.style.minHeight = '200px';
-    chartWrap.innerHTML = '<div class="qh-chart-placeholder">\u8fd0\u884c\u56de\u6d4b\u540e\u67e5\u770b\u51c0\u503c\u66f2\u7ebf</div>';
+    chartWrap.innerHTML = skeletonHtml(5) + '<div class="qh-chart-placeholder" style="display:none">\u8fd0\u884c\u56de\u6d4b\u540e\u67e5\u770b\u51c0\u503c\u66f2\u7ebf</div>';
     var ttEl = ce('div', 'qh-tooltip'); ttEl.id = 'btTooltip';
     chartWrap.appendChild(ttEl);
 
@@ -563,13 +575,13 @@
     var leftCol = ce('div', 'qh-radar-col');
     var lt = ce('div', 'qh-radar-col-title'); lt.textContent = '\u547d\u4e2d\u4fe1\u53f7\u5217\u8868';
     var hitsWrap = ce('div', 'qh-table-wrap'); hitsWrap.id = 'radarHitsWrap';
-    hitsWrap.innerHTML = '<table class="qh-table" id="radarHitsTable"><thead><tr><th>\u54c1\u79cd</th><th>\u5468\u671f</th><th>\u4fe1\u53f7</th><th>\u65f6\u95f4</th></tr></thead><tbody id="radarHitsTbody"><tr><td colspan="4" style="text-align:center;color:#aaa;padding:14px">\u52a0\u8f7d\u4e2d...</td></tr></tbody></table>';
+    hitsWrap.innerHTML = '<table class="qh-table" id="radarHitsTable"><thead><tr><th>\u54c1\u79cd</th><th>\u5468\u671f</th><th>\u4fe1\u53f7</th><th>\u65f6\u95f4</th></tr></thead><tbody id="radarHitsTbody"><tr><td colspan="4">' + skeletonHtml(3) + '</td></tr></tbody></table>';
     leftCol.appendChild(lt); leftCol.appendChild(hitsWrap);
 
     var rightCol = ce('div', 'qh-radar-col');
     var rt = ce('div', 'qh-radar-col-title'); rt.textContent = '\u5b9a\u65f6\u5de1\u68c0\u89c4\u5219\u4e0e\u63a8\u9001\u914d\u7f6e';
     var rulesWrap = ce('div', 'qh-table-wrap'); rulesWrap.id = 'radarRulesWrap';
-    rulesWrap.innerHTML = '<table class="qh-table"><thead><tr><th>\u626b\u63cf\u6c60</th><th>\u5468\u671f</th><th>\u6e20\u9053</th><th></th></tr></thead><tbody id="radarRulesTbody"><tr><td colspan="4" style="text-align:center;color:#aaa;padding:10px">\u52a0\u8f7d\u4e2d...</td></tr></tbody></table>';
+    rulesWrap.innerHTML = '<table class="qh-table"><thead><tr><th>\u626b\u63cf\u6c60</th><th>\u5468\u671f</th><th>\u6e20\u9053</th><th></th></tr></thead><tbody id="radarRulesTbody"><tr><td colspan="4">' + skeletonHtml(2) + '</td></tr></tbody></table>';
 
     var addForm = ce('div', 'qh-controls');
     addForm.style.cssText = 'margin-top:8px;flex-wrap:wrap;gap:6px';
@@ -742,8 +754,8 @@
     var tmWrap = ce('div', 'qh-treemap-wrap'); tmWrap.id = 'hmTreemap';
     var loadDiv = ce('div');
     loadDiv.id = 'hmLoading';
-    loadDiv.style.cssText = 'position:absolute;inset:0;display:flex;align-items:center;justify-content:center;color:#aaa;font-size:14px';
-    loadDiv.textContent = '\u52a0\u8f7d\u4e2d...';
+    loadDiv.style.cssText = 'position:absolute;inset:0;padding:16px;overflow:hidden';
+    loadDiv.innerHTML = skeletonHtml(6);
     tmWrap.appendChild(loadDiv);
 
     panel.appendChild(ctrl);
@@ -931,9 +943,9 @@
 
     var main = ce('div', 'qh-rrg-wrap');
     var chartDiv = ce('div', 'qh-rrg-chart'); chartDiv.id = 'rrgChart';
-    chartDiv.innerHTML = '<div style="display:flex;align-items:center;justify-content:center;height:100%;color:#aaa">\u52a0\u8f7d\u4e2d...</div>';
+    chartDiv.innerHTML = skeletonHtml(6);
     var sideDiv = ce('div', 'qh-rrg-side'); sideDiv.id = 'rrgSide';
-    sideDiv.innerHTML = '<p style="color:#aaa;text-align:center;padding:20px">\u52a0\u8f7d\u4e2d...</p>';
+    sideDiv.innerHTML = skeletonHtml(4);
     main.appendChild(chartDiv); main.appendChild(sideDiv);
     panel.appendChild(ctrl); panel.appendChild(main);
 
@@ -1081,7 +1093,7 @@
     var grid = ce('div', 'qh-macro-grid'); grid.id = 'macroGrid';
 
     var b1 = ce('div', 'qh-macro-block');
-    b1.innerHTML = '<div class="qh-macro-block-title">\u7f8e\u8054\u50a8\u51c0\u6d41\u52a8\u6027</div><div id="fedLiqWrap" style="flex:1;min-height:100px"></div>';
+    b1.innerHTML = '<div class="qh-macro-block-title">\u7f8e\u8054\u50a8\u51c0\u6d41\u52a8\u6027</div><div id="fedLiqWrap" style="flex:1;min-height:100px">' + skeletonHtml(4) + '</div>';
 
     var b2 = ce('div', 'qh-macro-block');
     b2.innerHTML = '<div class="qh-macro-block-title">\u7f8e\u503a\u6536\u76ca\u7387\u66f2\u7ebf\u7ed3\u6784</div>' +
@@ -1089,10 +1101,10 @@
       '<span><span style="color:#2962ff">\u2014</span> \u4eca\u65e5</span>' +
       '<span><span style="color:#ff9800">- -</span> 1\u6708\u524d</span>' +
       '<span style="color:#bbb">\u00b7\u00b7\u00b7 1\u5e74\u524d</span></div>' +
-      '<div id="yieldCurveWrap" style="flex:1;min-height:100px"></div>';
+      '<div id="yieldCurveWrap" style="flex:1;min-height:100px">' + skeletonHtml(4) + '</div>';
 
     var b3 = ce('div', 'qh-macro-block');
-    b3.innerHTML = '<div class="qh-macro-block-title">\u8de8\u8d44\u4ea7\u98ce\u9669\u6674\u96e8\u8868</div><div class="qh-risk-grid" id="macroRiskGrid"></div>';
+    b3.innerHTML = '<div class="qh-macro-block-title">\u8de8\u8d44\u4ea7\u98ce\u9669\u6674\u96e8\u8868</div><div class="qh-risk-grid" id="macroRiskGrid">' + skeletonHtml(3) + '</div>';
 
     grid.appendChild(b1); grid.appendChild(b2); grid.appendChild(b3);
     panel.appendChild(grid);
@@ -1303,7 +1315,7 @@
     var holdCol = ce('div', 'qh-port-col');
     var ht = ce('div', 'qh-port-col-title'); ht.textContent = '\u5f53\u524d\u6301\u4ed3';
     var holdWrap = ce('div', 'qh-table-wrap'); holdWrap.id = 'portHoldWrap';
-    holdWrap.innerHTML = '<table class="qh-table"><thead><tr><th>\u54c1\u79cd</th><th>\u5747\u4ef7</th><th>\u6700\u65b0</th><th>\u6d6e\u76c8\u4e8f</th><th>\u6743\u91cd</th></tr></thead><tbody id="portHoldTbody"><tr><td colspan="5" style="text-align:center;color:#aaa;padding:14px">\u52a0\u8f7d\u4e2d...</td></tr></tbody></table>';
+    holdWrap.innerHTML = '<table class="qh-table"><thead><tr><th>\u54c1\u79cd</th><th>\u5747\u4ef7</th><th>\u6700\u65b0</th><th>\u6d6e\u76c8\u4e8f</th><th>\u6743\u91cd</th></tr></thead><tbody id="portHoldTbody"><tr><td colspan="5">' + skeletonHtml(3) + '</td></tr></tbody></table>';
     holdCol.appendChild(ht); holdCol.appendChild(holdWrap);
 
     var trdCol = ce('div', 'qh-port-col');

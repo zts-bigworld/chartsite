@@ -37,7 +37,7 @@
     script.src = embed;
     script.async = true;
     script.textContent = JSON.stringify({
-      autosize: true, symbol, interval: 'D', timezone: 'exchange', theme: 'dark',
+      autosize: true, symbol, interval: 'D', timezone: 'exchange', theme: 'light',
       style: '1', locale: 'zh_CN', allow_symbol_change: true,
       hide_top_toolbar: false, hide_side_toolbar: false, withdateranges: true,
       hide_volume: false, details: false,
