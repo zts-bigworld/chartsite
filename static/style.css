@@ -641,8 +641,8 @@ body.tv-workspace .wl-notice{font-size:11px;color:#9c6500;background:#fff8e6;pad
 body.tv-workspace .wl-notice[hidden]{display:none}
 body.tv-workspace .wl-filter-active{display:flex;align-items:center;justify-content:space-between;font-size:11px!important;padding:6px 10px!important;color:#2962ff!important;background:#eaf0ff!important;flex:none}
 body.tv-workspace .wl-filter-active span{font-size:10px}
-body.tv-workspace .wl-detail{flex:none;border-top:1px solid #e0e3eb;padding:15px 15px 13px;background:#fff;}
-body.tv-workspace .wl-detail-heading{display:flex;align-items:center;gap:9px;position:sticky;top:0;z-index:2;background:#fff;padding:10px 15px 6px;margin:-15px -15px 0;border-bottom:1px solid transparent;}
+body.tv-workspace .wl-detail{flex:none;border-top:1px solid #e0e3eb;padding:0 15px 13px;background:#fff;}
+body.tv-workspace .wl-detail-heading{display:flex;align-items:center;gap:9px;position:sticky;top:0;z-index:2;background:#fff;padding:12px 15px 6px;margin:0 -15px;border-bottom:1px solid transparent;}
 body.tv-workspace .wl-detail.is-scrolled .wl-detail-heading { border-bottom-color: var(--line); }
 body.tv-workspace .wl-detail.has-overflow-bottom { mask-image: linear-gradient(to bottom, black calc(100% - 20px), transparent 100%); -webkit-mask-image: linear-gradient(to bottom, black calc(100% - 20px), transparent 100%); }
 body.tv-workspace .wl-badge-large{width:32px;height:32px;font-size:13px}
@@ -674,7 +674,7 @@ body.tv-workspace .wl-dialog input{box-sizing:border-box;width:100%;height:36px;
 body.tv-workspace .wl-dialog form>div{display:flex;justify-content:flex-end;gap:9px;margin-top:22px}
 body.tv-workspace .wl-dialog button{padding:8px 15px;border:1px solid #e0e3eb}
 body.tv-workspace .wl-dialog button[type="submit"]{color:#fff;background:#2962ff;border-color:#2962ff}
-@media(max-height:720px){body.tv-workspace .wl-detail{padding:10px 13px}body.tv-workspace .wl-detail-heading{margin:-10px -13px 0;padding:8px 13px 6px}body.tv-workspace .wl-detail-price{font-size:29px;margin-top:8px}body.tv-workspace .wl-detail-stats{margin-top:9px;padding-top:7px}body.tv-workspace .wl-range-label{margin-top:9px}}
+@media(max-height:720px){body.tv-workspace .wl-detail{padding:0 13px 10px}body.tv-workspace .wl-detail-heading{margin:0 -13px;padding:8px 13px 6px}body.tv-workspace .wl-detail-price{font-size:29px;margin-top:8px}body.tv-workspace .wl-detail-stats{margin-top:9px;padding-top:7px}body.tv-workspace .wl-range-label{margin-top:9px}}
 
 /* Stage 2: Left Drawing Sidebar, Flyout Menus, Floating Favorites Bar & Style Editor */
 body.tv-workspace #leftDrawingBar.tv-leftbar { padding: 6px 0; gap: 2px; overflow-y: auto; overflow-x: hidden; scrollbar-width: none; }
@@ -1103,7 +1103,8 @@ body.tv-workspace .tv-axis-settings { width: min(455px, calc(100vw - 24px)); }
 
 /* B1 polish: keep the whole detail card (incl. day low/high and open/prev close) visible on short viewports */
 @media (max-height: 920px) {
-  body.tv-workspace .wl-detail { padding: 10px 14px 8px; }
+  body.tv-workspace .wl-detail { padding: 0 14px 8px; }
+  body.tv-workspace .wl-detail-heading { margin: 0 -14px; padding: 10px 14px 6px; }
   body.tv-workspace .wl-detail-heading strong { font-size: 22px; line-height: 1.2; }
   body.tv-workspace .wl-detail-name { margin-top: 6px; line-height: 1.35; }
   body.tv-workspace .wl-detail-meta { margin-top: 3px; }
