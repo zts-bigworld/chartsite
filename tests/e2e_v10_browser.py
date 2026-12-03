@@ -529,7 +529,7 @@ def main():
             (args.output_dir / "chromium.log").open("w", encoding="utf-8", newline="\n") as log:
         chrome = subprocess.Popen([
             args.chromium, "--headless=new", "--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage",
-            "--window-size=1440,900", "--no-first-run", "--no-default-browser-check", "--remote-debugging-port=0",
+            "--window-size=1440,1080", "--no-first-run", "--no-default-browser-check", "--remote-debugging-port=0",
             "--remote-debugging-address=127.0.0.1", "--user-data-dir=" + profile, "about:blank",
         ], stdout=subprocess.DEVNULL, stderr=log)
         b = None
