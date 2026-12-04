@@ -899,8 +899,13 @@ def test_search_modal_and_london_spot(b):
     b.check("""(() => {
       const input = document.getElementById('globalSymbolQuery');
       const field = getComputedStyle(input.closest('.search-field'));
+      const probe = document.createElement('div');
+      probe.style.color = 'var(--focus)';
+      document.body.append(probe);
+      const expected = getComputedStyle(probe).color;
+      probe.remove();
       return getComputedStyle(input).outlineStyle === 'none' && field.boxShadow !== 'none' &&
-        parseFloat(field.borderTopWidth) > 0 && field.borderTopColor === 'rgb(41, 98, 255)';
+        parseFloat(field.borderTopWidth) > 0 && field.borderTopColor === expected;
     })()""", "Search input must have one visible parent focus ring")
     b.call('Input.insertText', {'text': '伦敦金'})
     b.wait("!document.querySelector('.search-clear-btn').hidden && document.querySelectorAll('.search-result').length > 0")
