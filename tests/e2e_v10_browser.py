@@ -18,7 +18,7 @@ import subprocess
 import tempfile
 import time
 import urllib.request
-from urllib.parse import unquote, urlsplit
+from urllib.parse import parse_qs, unquote, urlsplit
 
 
 READY = """window.ChartSite?.getState().ready &&
@@ -41,6 +41,10 @@ class Browser:
         self.pending_intercepts = set()
         self.writes = []
         self.errors = []
+        self.mock_drawings = {}
+        self.mock_prefs = None
+        self.mock_preset_index = None
+        self.mock_preset_details = {}
 
     def send(self, method, params=None):
         self.seq += 1
@@ -54,11 +58,78 @@ class Browser:
             url = urlsplit(request["url"])
             path = unquote(url.path).rstrip("/")
             protected = any(path == root or path.startswith(root + "/") for root in
-                            ("/api/watchlists", "/api/drawings", "/api/alerts"))
+                            ("/api/watchlists", "/api/drawings", "/api/alerts", "/api/drawing-prefs", "/api/preset-groups"))
+            method_name = request["method"].upper()
             response = None
-            if protected and request["method"].upper() not in {"GET", "HEAD", "OPTIONS"}:
-                self.writes.append({"path": path, "method": request["method"]})
-                response = (b'{"ok":true}', "application/json")
+            if protected and method_name not in {"GET", "HEAD", "OPTIONS"}:
+                self.writes.append({"path": path, "method": method_name})
+                payload = {}
+                try:
+                    if request.get("postData"):
+                        payload = json.loads(request["postData"])
+                except Exception:
+                    payload = {}
+                if path == "/api/drawings" and isinstance(payload, dict) and payload.get("symbol"):
+                    is_sync = bool(payload.get("sync")) or payload.get("interval") == "__all__"
+                    key = (payload["symbol"], "__all__" if is_sync else payload.get("interval", "1d"))
+                    overlays = payload.get("overlays") if isinstance(payload.get("overlays"), list) else []
+                    self.mock_drawings[key] = overlays
+                    resp_obj = {"ok": True, "sync": is_sync, "count": len(overlays)}
+                    response = (json.dumps(resp_obj, ensure_ascii=False).encode("utf-8"), "application/json")
+                elif path == "/api/drawing-prefs" and isinstance(payload, dict):
+                    self.mock_prefs = {
+                        "toolDefaults": payload.get("toolDefaults") or {},
+                        "templates": payload.get("templates") or {},
+                        "mtfSync": payload.get("mtfSync", True),
+                        "updatedAt": int(payload.get("updatedAt") or int(time.time() * 1000)),
+                    }
+                    response = (json.dumps(self.mock_prefs, ensure_ascii=False).encode("utf-8"), "application/json")
+                elif path == "/api/preset-groups/reset":
+                    self.mock_preset_index = None
+                    self.mock_preset_details.clear()
+                    response = (b'{"ok":true}', "application/json")
+                elif path.startswith("/api/preset-groups/") and method_name == "PUT" and not path.startswith("/api/preset-groups/categories/"):
+                    gid = path.split("/")[-1]
+                    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+                    if self.mock_preset_index is None:
+                        with opener.open(f"{self.base}/api/preset-groups", timeout=10) as r:
+                            self.mock_preset_index = json.load(r)
+                    if gid not in self.mock_preset_details:
+                        with opener.open(f"{self.base}/api/preset-groups/{gid}", timeout=10) as r:
+                            self.mock_preset_details[gid] = json.load(r)
+                    detail = self.mock_preset_details[gid]
+                    if isinstance(payload, dict):
+                        if "name" in payload and payload["name"]:
+                            detail["name"] = payload["name"].strip()
+                        if "shortName" in payload and payload["shortName"] is not None:
+                            detail["shortName"] = str(payload["shortName"]).strip()
+                    detail["isModified"] = True
+                    for entry in self.mock_preset_index.get("groups", []):
+                        if entry.get("id") == gid:
+                            entry["name"] = detail["name"]
+                            entry["shortName"] = detail.get("shortName", "")
+                            entry["isModified"] = True
+                    self.mock_preset_index["hasCustomChanges"] = True
+                    response = (json.dumps(detail, ensure_ascii=False).encode("utf-8"), "application/json")
+                else:
+                    response = (b'{"ok":true}', "application/json")
+            elif method_name == "GET" and path == "/api/drawings":
+                qs = parse_qs(url.query)
+                sym = (qs.get("symbol") or [""])[0]
+                iv = (qs.get("interval") or ["1d"])[0]
+                is_sync = (qs.get("sync") or [""])[0] in {"1", "true", "True"} or iv == "__all__"
+                key = (sym, "__all__" if is_sync else iv)
+                if key in self.mock_drawings:
+                    resp_obj = {"symbol": sym, "interval": iv, "sync": is_sync, "overlays": self.mock_drawings[key]}
+                    response = (json.dumps(resp_obj, ensure_ascii=False).encode("utf-8"), "application/json")
+            elif method_name == "GET" and path == "/api/drawing-prefs" and self.mock_prefs is not None:
+                response = (json.dumps(self.mock_prefs, ensure_ascii=False).encode("utf-8"), "application/json")
+            elif method_name == "GET" and path == "/api/preset-groups" and self.mock_preset_index is not None:
+                response = (json.dumps(self.mock_preset_index, ensure_ascii=False).encode("utf-8"), "application/json")
+            elif method_name == "GET" and path.startswith("/api/preset-groups/"):
+                gid = path.split("/")[-1]
+                if gid in self.mock_preset_details:
+                    response = (json.dumps(self.mock_preset_details[gid], ensure_ascii=False).encode("utf-8"), "application/json")
             elif self.static_dir and (url.scheme, url.netloc) == (
                     urlsplit(self.base).scheme, urlsplit(self.base).netloc):
                 # Optional pre-deployment check: exercise this checkout, without
@@ -169,9 +240,21 @@ class Browser:
         self.click_at(r["x"] + r["width"] / 2, r["y"] + r["height"] / 2)
 
     def key(self, key):
+        vk = {"Escape": 27, "Enter": 13, "ArrowRight": 39, "ArrowLeft": 37, "F2": 113}[key]
         for phase in ("keyDown", "keyUp"):
             self.call("Input.dispatchKeyEvent", {"type": phase, "key": key, "code": key,
-                                                "windowsVirtualKeyCode": {"Escape": 27}[key]})
+                                                "windowsVirtualKeyCode": vk})
+
+    def dblclick(self, selector):
+        self.js(f"document.querySelector({json.dumps(selector)})?.scrollIntoView({{block:'nearest'}})")
+        r = self.rect(selector)
+        require(r["width"] > 0 and r["height"] > 0, "Invisible dblclick target: " + selector)
+        x, y = r["x"] + r["width"] / 2, r["y"] + r["height"] / 2
+        self.mouse("mouseMoved", x, y)
+        for count in (1, 2):
+            self.mouse("mousePressed", x, y, "left", buttons=1, clickCount=count)
+            self.mouse("mouseReleased", x, y, "left", buttons=0, clickCount=count)
+        self.settle(0.15)
 
     def screenshot(self, name):
         data = self.call("Page.captureScreenshot", {"format": "png", "captureBeyondViewport": False})
@@ -549,6 +632,241 @@ def test_fib_and_path(b):
     print("TEST_5_FIB_PATH_PASSED", flush=True)
 
 
+
+def test_mtf_drawing_sync_and_layout(b):
+    b.resize(1440, 900)
+    if b.js("ChartSite.getState().interval") != "1d":
+        b.js("ChartSite.setInterval('1d')")
+        b.wait(READY, 65)
+    b.check("ChartSite.getDrawingMtfSync() === true", "MTF drawing sync should default to enabled")
+    ids = b.js("""(() => {
+      const bars = ChartSite.getDisplayBars();
+      const n = bars.length;
+      const pA = bars[Math.max(0, n - 25)];
+      const pB = bars[Math.max(0, n - 10)];
+      const pC = bars[Math.max(0, n - 4)];
+      const futureTs = bars[n - 1].timestamp + 5 * 86400000;
+      const pathId = ChartSite.addOverlayProgrammatic({
+        name: 'tvPath',
+        points: [
+          {timestamp: pA.timestamp, value: pA.low},
+          {timestamp: pB.timestamp, value: pB.high},
+          {timestamp: pC.timestamp, value: pC.close},
+        ],
+      });
+      const segId = ChartSite.addOverlayProgrammatic({
+        name: 'segment',
+        points: [
+          {timestamp: pB.timestamp, value: pB.low},
+          {timestamp: futureTs, value: pC.close},
+        ],
+      });
+      const pathInst = ChartSite.getChart().getOverlayById(pathId);
+      if (pathInst?.isDrawing?.()) {
+        pathInst.forceComplete?.();
+        ChartSite.getChart().getChartStore().getOverlayStore().progressInstanceComplete();
+      }
+      return {pathId, segId, futureTs};
+    })()""")
+    try:
+        b.js("ChartSite.scheduleSave(true)")
+        b.settle(0.25)
+        target_iv = "1h" if b.js("ChartSite.supportsInterval(ChartSite.getCurrentSymbol(), '1h')") else "1w"
+        b.js(f"ChartSite.setInterval({json.dumps(target_iv)})")
+        b.wait(f"ChartSite.getState().interval === {json.dumps(target_iv)} && ({READY})", 65)
+        b.settle(0.35)
+        b.check("""(() => {
+          const chart = ChartSite.getChart();
+          const rect = document.getElementById('chart').getBoundingClientRect();
+          if (rect.width < 400 || rect.height < 250) return false;
+          const candle = chart.getDrawPaneById('candle_pane');
+          const yRange = candle?.getAxisComponent()?.getRange();
+          const candleRect = chart.getDom('candle_pane', 'main')?.getBoundingClientRect();
+          if (!candleRect || candleRect.height < 120) return false;
+          if (!yRange || !Number.isFinite(yRange.from) || !Number.isFinite(yRange.to) || yRange.to <= yRange.from) return false;
+          const bars = chart.getDataList().slice(-40);
+          const minLow = Math.min(...bars.map(x => x.low)), maxHigh = Math.max(...bars.map(x => x.high));
+          if (yRange.to < minLow || yRange.from > maxHigh) return false;
+          const overlays = ChartSite.getState().overlays;
+          const path = overlays.find(o => o.name === 'tvPath');
+          const seg = overlays.find(o => o.name === 'segment');
+          if (!path || !seg) return false;
+          const pathInst = chart.getOverlayById(path.id);
+          return !!pathInst && !pathInst.isDrawing();
+        })()""", "Cross-interval MTF drawing sync or chart layout/Y-axis range deformed")
+        b.js("ChartSite.setInterval('1d')")
+        b.wait(f"ChartSite.getState().interval === '1d' && ({READY})", 65)
+        b.settle(0.35)
+        b.check(f"""(() => {{
+          const seg = ChartSite.getState().overlays.find(o => o.name === 'segment');
+          const path = ChartSite.getState().overlays.find(o => o.name === 'tvPath');
+          const pathInst = path && ChartSite.getChart().getOverlayById(path.id);
+          return !!seg && Math.abs(seg.points[1].timestamp - {ids['futureTs']}) <= 2 * 86400000 &&
+            !!pathInst && !pathInst.isDrawing();
+        }})()""", "Roundtrip back to 1d corrupted future anchor or left path drawing")
+    finally:
+        b.js("""(() => {
+          for (const ov of ChartSite.getState().overlays.slice()) {
+            if (ov.name === 'tvPath' || ov.name === 'segment') ChartSite.removeOverlayById(ov.id);
+          }
+          ChartSite.scheduleSave(true);
+        })()""")
+        b.mock_drawings.clear()
+        b.settle(0.2)
+    print("TEST_MTF_SYNC_LAYOUT_PASSED", flush=True)
+
+
+def test_preset_group_dblclick_rename(b):
+    b.click('.wl-mode-tabs button[data-mode="preset"]')
+    b.wait("document.querySelectorAll('.wl-preset-groups [data-group]').length > 0")
+    b.settle(0.2)
+    first_gid = b.js("document.querySelector('.wl-preset-groups [data-group].active')?.dataset.group || document.querySelector('.wl-preset-groups [data-group]')?.dataset.group")
+    require(first_gid, "No preset group button found")
+    if b.js(f"document.querySelector('.wl-preset-groups [data-group=\"{first_gid}\"]').classList.contains('active')") is not True:
+        b.click(f'.wl-preset-groups [data-group="{first_gid}"]')
+        b.wait(f"document.querySelector('.wl-preset-groups [data-group=\"{first_gid}\"].active')")
+    try:
+        b.dblclick(f'.wl-preset-groups [data-group="{first_gid}"]')
+        b.wait("!!document.querySelector('.wl-preset-groups input.wl-preset-inline-rename')")
+        b.js("""(() => {
+          const inp = document.querySelector('.wl-preset-groups input.wl-preset-inline-rename');
+          inp.focus();
+          inp.value = 'E2E重命名';
+        })()""")
+        b.key("Enter")
+        b.wait(f"document.querySelector('.wl-preset-groups [data-group=\"{first_gid}\"]')?.textContent.includes('E2E重命名')")
+        b.call("Page.reload")
+        b.wait(READY, 65)
+        b.wait("document.querySelectorAll('.wl-preset-groups [data-group]').length > 0")
+        b.check(f"document.querySelector('.wl-preset-groups [data-group=\"{first_gid}\"]')?.textContent.includes('E2E重命名')",
+                "Preset group double-click rename did not persist across reload")
+    finally:
+        b.mock_preset_index = None
+        b.mock_preset_details.clear()
+        b.click('.wl-mode-tabs button[data-mode="self"]')
+        b.settle(0.2)
+    print("TEST_PRESET_DBLCLICK_RENAME_PASSED", flush=True)
+
+
+def test_drawing_prefs_persistence(b):
+    b.js("""(() => {
+      localStorage.removeItem('chartsite.drawingDefaults.v1');
+      localStorage.removeItem('chartsite.drawingTemplates.v1');
+      localStorage.removeItem('chartsite.drawingPrefsMeta.v1');
+    })()""")
+    b.mock_prefs = None
+    path_id = b.js("""(() => {
+      const bars = ChartSite.getDisplayBars();
+      const n = bars.length;
+      const id = ChartSite.addOverlayProgrammatic({
+        name: 'tvPath',
+        points: [
+          {timestamp: bars[n - 20].timestamp, value: bars[n - 20].low},
+          {timestamp: bars[n - 10].timestamp, value: bars[n - 10].high},
+        ],
+      });
+      const inst = ChartSite.getChart().getOverlayById(id);
+      if (inst?.isDrawing?.()) {
+        inst.forceComplete?.();
+        ChartSite.getChart().getChartStore().getOverlayStore().progressInstanceComplete();
+      }
+      return id;
+    })()""")
+    try:
+        b.js(f"ChartSiteDrawingSettings.open({json.dumps(path_id)})")
+        b.wait("!!document.querySelector('dialog.tv-ds-dialog[open]')")
+        b.js("""(() => {
+          const modal = document.querySelector('dialog.tv-ds-dialog[open]');
+          const end = modal.querySelector('select[aria-label="终点符号"]');
+          end.value = 'diamond';
+          end.dispatchEvent(new Event('change', {bubbles: true}));
+          const colorInp = modal.querySelector('input.tv-ds-swatch-inp');
+          colorInp.value = '#089981';
+          colorInp.dispatchEvent(new Event('input', {bubbles: true}));
+        })()""")
+        b.click("dialog.tv-ds-dialog .tv-ds-ok")
+        b.wait("!document.querySelector('dialog.tv-ds-dialog[open]')")
+        b.settle(0.45)
+        b.check("""(() => {
+          const def = ChartSiteDrawingSettings.getToolDefault('tvPath');
+          return def?.endMarker === 'diamond' && def?.color === '#089981';
+        })()""", "Drawing tool default did not auto-save on OK")
+        require(b.mock_prefs and b.mock_prefs["toolDefaults"].get("tvPath", {}).get("endMarker") == "diamond",
+                "Drawing preferences did not sync to server PUT /api/drawing-prefs")
+
+        b.call("Page.reload")
+        b.wait(READY, 65)
+        b.js("ChartSite.drawingToolbar.armTool('tvPath')")
+        b.wait("!!ChartSite.drawingToolbar.getState().inProgressId")
+        b.check("""(() => {
+          const id = ChartSite.drawingToolbar.getState().inProgressId;
+          const ov = ChartSite.getChart().getOverlayById(id);
+          return ov?.extendData?.endMarker === 'diamond' && ov?.extendData?.color === '#089981';
+        })()""", "Armed tvPath did not auto-apply persisted identifier configuration after reload")
+    finally:
+        b.js("""(() => {
+          ChartSite.drawingToolbar.cancelTool();
+          for (const ov of ChartSite.getState().overlays.slice()) {
+            if (ov.name === 'tvPath') ChartSite.removeOverlayById(ov.id);
+          }
+          ChartSite.scheduleSave(true);
+          localStorage.removeItem('chartsite.drawingDefaults.v1');
+          localStorage.removeItem('chartsite.drawingTemplates.v1');
+          localStorage.removeItem('chartsite.drawingPrefsMeta.v1');
+        })()""")
+        b.mock_prefs = None
+        b.mock_drawings.clear()
+        b.settle(0.2)
+    print("TEST_DRAWING_PREFS_PASSED", flush=True)
+
+
+def test_better_interface_a11y(b):
+    b.check("""(() => {
+      const st = document.getElementById('status');
+      const sym = document.getElementById('symbolTrigger');
+      return st?.getAttribute('role') === 'status' && st?.getAttribute('aria-live') === 'polite' &&
+        !!sym?.getAttribute('aria-label');
+    })()""", "Topbar status/symbolTrigger ARIA attributes missing")
+    temp_id = b.js("""(() => {
+      const bars = ChartSite.getDisplayBars();
+      const n = bars.length;
+      const id = ChartSite.addOverlayProgrammatic({
+        name: 'segment',
+        points: [
+          {timestamp: bars[n - 15].timestamp, value: bars[n - 15].low},
+          {timestamp: bars[n - 5].timestamp, value: bars[n - 5].high},
+        ],
+      });
+      ChartSite.getChart().overrideOverlay({id, selected: true});
+      ChartSite.emitEvent('overlaySelected', {overlay: ChartSite.getChart().getOverlayById(id)});
+      return id;
+    })()""")
+    try:
+        b.wait("!document.getElementById('overlayStyleBar').hidden")
+        b.check("""[...document.querySelectorAll('#overlayStyleBar button')].every(btn =>
+          !!(btn.getAttribute('aria-label') || btn.textContent.trim()))""",
+                "Style bar icon button missing accessible name")
+        b.js(f"ChartSiteDrawingSettings.open({json.dumps(temp_id)})")
+        b.wait("!!document.querySelector('dialog.tv-ds-dialog[open]')")
+        b.check("""(() => {
+          const tabs = document.querySelector('dialog.tv-ds-dialog .tv-ds-tabs');
+          const first = tabs?.querySelector('[role="tab"]');
+          return tabs?.getAttribute('role') === 'tablist' && !!first && first.getAttribute('aria-selected') === 'true';
+        })()""", "Drawing settings modal missing tablist/tab ARIA roles")
+        b.js("document.querySelector('dialog.tv-ds-dialog .tv-ds-tab[role=\"tab\"]').focus()")
+        b.key("ArrowRight")
+        b.check("document.activeElement?.getAttribute('role') === 'tab' && document.activeElement?.getAttribute('aria-selected') === 'true' && document.activeElement?.dataset.tab !== 'styles'",
+                "Drawing settings modal ArrowRight tab navigation failed")
+        b.key("Escape")
+        b.wait("!document.querySelector('dialog.tv-ds-dialog[open]')")
+    finally:
+        b.js(f"""document.querySelector('dialog.tv-ds-dialog[open] .tv-ds-close')?.click();
+          ChartSite.removeOverlayById({json.dumps(temp_id)});
+          ChartSite.scheduleSave(true);""")
+        b.mock_drawings.clear()
+        b.settle(0.2)
+    print("TEST_BETTER_INTERFACE_A11Y_PASSED", flush=True)
+
 def test_global(b):
     b.call("Page.navigate", {"url": b.base + "/global"})
     b.wait("document.readyState === 'complete' && window.__v10WidgetConfigs?.length > 0", 65)
@@ -601,7 +919,7 @@ def run(b):
     b.call("Page.navigate", {"url": b.base + "/"})
     b.wait(READY, 65)
     test_write_gate(b)
-    for test in (test_right_panel, test_subpanes, test_yaxis_wheel, test_zen, test_intervals, test_fib_and_path, test_global):
+    for test in (test_right_panel, test_subpanes, test_yaxis_wheel, test_zen, test_intervals, test_fib_and_path, test_mtf_drawing_sync_and_layout, test_preset_group_dblclick_rename, test_drawing_prefs_persistence, test_better_interface_a11y, test_global):
         test(b)
     b.settle(1)
     print("V10_ALL_ERRORS:", json.dumps(b.errors, ensure_ascii=False), flush=True)

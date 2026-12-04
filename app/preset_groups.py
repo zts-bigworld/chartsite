@@ -285,7 +285,8 @@ def _categories(state: dict, groups=()) -> list[dict]:
     for key, category in categories.items():
         override = state["categoryOverrides"].get(key, {})
         if not override.get("deleted") or key in referenced:
-            visible[key] = dict(category, label=override.get("label", category["label"]))
+            visible[key] = dict(category, label=override.get("label", category["label"]),
+                                isModified=bool(override.get("label")))
     for group in groups:
         key = group["categoryId"]
         visible.setdefault(key, {"id": key, "label": CATEGORIES.get(key, key)})
@@ -485,6 +486,22 @@ def _select_category(state: dict, category_id: str, label: str) -> str:
             return category_id
     state["customCategories"].append({"id": category_id, "label": label, "isCustom": True})
     return category_id
+
+
+def rename_preset_category(category_id: str, label: str) -> dict:
+    label = label.strip()
+    if not label:
+        raise ValueError("分类名称不能为空")
+    with db.edit_preset_groups_state() as state:
+        category = next((cat for cat in state["customCategories"] if cat["id"] == category_id), None)
+        now = int(time.time() * 1000)
+        if category is not None:
+            category.update(label=label, updatedAt=now)
+        elif any(cat["id"] == category_id for cat in _categories(state)):
+            state["categoryOverrides"].setdefault(category_id, {}).update(label=label, updatedAt=now)
+        else:
+            raise KeyError(category_id)
+    return {"ok": True, "id": category_id, "label": label, **list_preset_group_summaries()}
 
 
 def _require_group(group_id: str, state: dict) -> dict:

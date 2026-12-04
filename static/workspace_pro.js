@@ -199,10 +199,15 @@
     for (const ov of overlays) {
       if (ov.visible === false || ov.extendData?.visibility?.[unit] === false) continue;
       try {
-        sc.chart.createOverlay({
+        const id = sc.chart.createOverlay({
           ...ov, id: 'wsp_' + ov.id, groupId: 'tv_drawings', lock: true,
-          points: CS.mapOverlayPointsForBars(ov.points, sc._bars),
+          points: CS.mapOverlayPointsForBars(ov.points, sc._bars, ov.extendData?.sourceInterval),
         });
+        const inst = id ? sc.chart.getOverlayById(id) : null;
+        if (inst?.isDrawing?.()) {
+          inst.forceComplete?.();
+          sc.chart.getChartStore?.().getOverlayStore?.().progressInstanceComplete?.();
+        }
       } catch (error) {
         console.warn('Split chart drawing restore failed', ov.name, error);
       }

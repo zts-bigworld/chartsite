@@ -308,8 +308,11 @@
     let drawing = false;
     let pts = [];
     const isHighlighter = toolKey === 'tvHighlighter';
-    const col = isHighlighter ? D.hexToRgba(D.TOOLS_META.tvHighlighter.defaultColor, 38) : D.TOOLS_META.tvBrush.defaultColor;
-    const previewWidth = isHighlighter ? Math.max(6, Math.min(30, D.DEFAULT_STYLE.lineWidth * 6)) : 2;
+    const defaults = window.ChartSiteDrawingSettings?.getToolDefault(toolKey) || {};
+    const color = defaults.color || D.TOOLS_META[toolKey].defaultColor;
+    const width = Number(defaults.lineWidth) || D.DEFAULT_STYLE.lineWidth;
+    const col = isHighlighter ? D.hexToRgba(color, defaults.highlightAlpha ?? 38) : color;
+    const previewWidth = isHighlighter ? Math.max(6, Math.min(30, width * 6)) : width;
 
     const relPoint = (ev) => {
       const r = canvas.getBoundingClientRect();
@@ -1563,6 +1566,11 @@
     _positionPop(pop, anchor, true); _outsideClose(pop);
   }
 
+  function updateStyleDefault(cur, patch) {
+    const spec = buildStylePatch(cur, patch);
+    if (CS.updateOverlay(cur.id, spec)) window.ChartSiteDrawingSettings?.saveToolDefault(cur.name, spec.extendData);
+  }
+
   function _openWidthPop(anchor, selId, st) {
     _closeSbPop();
     const pop = document.createElement('div'); pop.className = 'tv-sb-popover tv-sb-line-pop'; _sbPop = pop;
@@ -1575,7 +1583,7 @@
       btn.onclick = () => {
         for (const b of wRow.children) b.classList.remove('on'); btn.classList.add('on');
         const cur = CS.getChart()?.getOverlayById(selId);
-        if (cur) CS.updateOverlay(selId, buildStylePatch(cur, { lineWidth: w }));
+        if (cur) updateStyleDefault(cur, { lineWidth: w });
         syncSelectedStyleBar();
       };
       wRow.append(btn);
@@ -1596,7 +1604,7 @@
       btn.onclick = () => {
         for (const b of lsRow.children) b.classList.remove('on'); btn.classList.add('on');
         const cur = CS.getChart()?.getOverlayById(selId);
-        if (cur) CS.updateOverlay(selId, buildStylePatch(cur, { lineStyle: lsKey }));
+        if (cur) updateStyleDefault(cur, { lineStyle: lsKey });
         syncSelectedStyleBar();
       };
       lsRow.append(btn);
@@ -1776,6 +1784,7 @@
     // ▤ Template
     const tplBtn = document.createElement('button'); tplBtn.type = 'button';
     tplBtn.className = 'tv-sb-icon tv-sb-tpl'; tplBtn.title = '模板';
+    tplBtn.setAttribute('aria-label', '模板');
     tplBtn.innerHTML = D.iconSvg('template', 20) + '<svg class="tv-sb-caret" width="10" height="10" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m2.5 4.5 3.5 3.5 3.5-3.5"/></svg>';
     tplBtn.onclick = () => _openSbTplMenu(tplBtn, selId, ov);
     styleBarEl.append(tplBtn, _sbDiv());
@@ -1783,10 +1792,11 @@
     // 🖊 Line color
     const lineColorBtn = document.createElement('button'); lineColorBtn.type = 'button';
     lineColorBtn.className = 'tv-sb-color-btn'; lineColorBtn.title = '线条颜色';
-    lineColorBtn.innerHTML = `<span class="tv-sb-btn-icon">${D.iconSvg('edit', 20)}</span><span class="tv-sb-btn-strip" style="background:${D.normalizeHex(st.color, '#2962ff')}"></span>`;
+    lineColorBtn.setAttribute('aria-label', '线条颜色');
+    lineColorBtn.innerHTML = `<span class="tv-sb-btn-icon" aria-hidden="true">${D.iconSvg('edit', 20)}</span><span class="tv-sb-btn-strip" aria-hidden="true" style="background:${D.normalizeHex(st.color, '#2962ff')}"></span>`;
     lineColorBtn.onclick = () => _openColorPop(lineColorBtn, st.color || '#2962ff', (c) => {
       const cur = CS.getChart()?.getOverlayById(selId);
-      if (cur) CS.updateOverlay(selId, buildStylePatch(cur, FIB_N.has(name) ? { color: c, singleColor: c, useSingleColor: true } : { color: c }));
+      if (cur) updateStyleDefault(cur, FIB_N.has(name) ? { color: c, singleColor: c, useSingleColor: true } : { color: c });
       syncSelectedStyleBar();
     });
     styleBarEl.append(lineColorBtn);
@@ -1798,10 +1808,11 @@
       const fAlpha = Number.isFinite(alpha) ? Math.max(0, Math.min(1, alpha > 0 && alpha < 1 ? alpha : alpha / 100)) : D.DEFAULT_STYLE.fillAlpha / 100;
       const fillBtn = document.createElement('button'); fillBtn.type = 'button';
       fillBtn.className = 'tv-sb-color-btn'; fillBtn.title = '填充颜色';
-      fillBtn.innerHTML = `<span class="tv-sb-btn-icon">${_bucketSvg()}</span><span class="tv-sb-btn-strip tv-sb-btn-checker" style="--fc:${fColor};--fa:${fAlpha}"></span>`;
+      fillBtn.setAttribute('aria-label', '填充颜色');
+      fillBtn.innerHTML = `<span class="tv-sb-btn-icon" aria-hidden="true">${_bucketSvg()}</span><span class="tv-sb-btn-strip tv-sb-btn-checker" aria-hidden="true" style="--fc:${fColor};--fa:${fAlpha}"></span>`;
       fillBtn.onclick = () => _openFillPop(fillBtn, fColor, fAlpha,
-        (c) => { const cur = CS.getChart()?.getOverlayById(selId); if (cur) CS.updateOverlay(selId, buildStylePatch(cur, { fillColor: c, bgColor: c })); syncSelectedStyleBar(); },
-        (a) => { const cur = CS.getChart()?.getOverlayById(selId); if (cur) CS.updateOverlay(selId, buildStylePatch(cur, { fillAlpha: Math.round(a * 100), bgAlpha: a })); syncSelectedStyleBar(); }
+        (c) => { const cur = CS.getChart()?.getOverlayById(selId); if (cur) updateStyleDefault(cur, { fillColor: c, bgColor: c }); syncSelectedStyleBar(); },
+        (a) => { const cur = CS.getChart()?.getOverlayById(selId); if (cur) updateStyleDefault(cur, { fillAlpha: Math.round(a * 100), bgAlpha: a }); syncSelectedStyleBar(); }
       );
       styleBarEl.append(fillBtn);
     }
@@ -1810,10 +1821,11 @@
     if (hasText) {
       const tColorBtn = document.createElement('button'); tColorBtn.type = 'button';
       tColorBtn.className = 'tv-sb-color-btn'; tColorBtn.title = '文字颜色';
-      tColorBtn.innerHTML = `<span class="tv-sb-btn-icon tv-sb-t-icon">T</span><span class="tv-sb-btn-strip" style="background:${D.normalizeHex(st.textColor || '#131722')}"></span>`;
+      tColorBtn.setAttribute('aria-label', '文字颜色');
+      tColorBtn.innerHTML = `<span class="tv-sb-btn-icon tv-sb-t-icon" aria-hidden="true">T</span><span class="tv-sb-btn-strip" aria-hidden="true" style="background:${D.normalizeHex(st.textColor || '#131722')}"></span>`;
       tColorBtn.onclick = () => _openColorPop(tColorBtn, st.textColor || '#131722', (c) => {
         const cur = CS.getChart()?.getOverlayById(selId);
-        if (cur) CS.updateOverlay(selId, buildStylePatch(cur, { textColor: c }));
+        if (cur) updateStyleDefault(cur, { textColor: c });
         syncSelectedStyleBar();
       });
       styleBarEl.append(tColorBtn);
@@ -1847,6 +1859,7 @@
     // ⚙ Settings
     const settingsBtn = document.createElement('button'); settingsBtn.type = 'button';
     settingsBtn.className = 'tv-sb-icon'; settingsBtn.title = '设置';
+    settingsBtn.setAttribute('aria-label', '设置');
     settingsBtn.innerHTML = D.iconSvg('settings', 20);
     settingsBtn.onclick = () => window.ChartSiteDrawingSettings?.open(selId);
     styleBarEl.append(settingsBtn);
@@ -1854,6 +1867,7 @@
     // ⏰+ Alert
     const alertBtn = document.createElement('button'); alertBtn.type = 'button';
     alertBtn.className = 'tv-sb-icon'; alertBtn.title = '设置警报';
+    alertBtn.setAttribute('aria-label', '设置警报');
     alertBtn.innerHTML = D.iconSvg('alert', 20);
     alertBtn.onclick = () => {
       const price = ov.points?.[0]?.value ?? ov.extendData?.price ?? null;
@@ -1865,22 +1879,28 @@
     const lockBtn = document.createElement('button'); lockBtn.type = 'button';
     lockBtn.className = 'tv-sb-icon' + (ov.lock ? ' on' : '');
     lockBtn.title = ov.lock ? '解锁此绘图' : '锁定此绘图';
+    lockBtn.setAttribute('aria-label', ov.lock ? '解锁此绘图' : '锁定此绘图');
     lockBtn.innerHTML = D.iconSvg(ov.lock ? 'lockClosed' : 'lockOpen', 20);
     lockBtn.onclick = () => { CS.updateOverlay(selId, { lock: !ov.lock }); syncSelectedStyleBar(); };
 
     // 🗑 Delete
     const delBtn = document.createElement('button'); delBtn.type = 'button';
     delBtn.className = 'tv-sb-icon danger'; delBtn.title = '删除绘图 (Delete)';
+    delBtn.setAttribute('aria-label', '删除绘图');
     delBtn.innerHTML = D.iconSvg('trash', 20);
     delBtn.onclick = () => CS.removeOverlayById(selId);
 
     // ⋯ More
     const moreBtn = document.createElement('button'); moreBtn.type = 'button';
     moreBtn.className = 'tv-sb-icon'; moreBtn.title = '更多选项';
+    moreBtn.setAttribute('aria-label', '更多选项');
     moreBtn.innerHTML = D.iconSvg('more', 20);
     moreBtn.onclick = () => _openMoreMenu(moreBtn, selId, ov);
 
     styleBarEl.append(lockBtn, delBtn, moreBtn);
+    for (const decoration of styleBarEl.querySelectorAll('svg, .tv-sb-btn-icon, .tv-sb-btn-strip')) {
+      decoration.setAttribute('aria-hidden', 'true');
+    }
 
     // Apply drag
     _setupSbDrag(styleBarEl, dragHandle);

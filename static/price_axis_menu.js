@@ -165,9 +165,13 @@
       grid: { show:settings.grid, horizontal:{ show:settings.grid, color:'#e6e8ef' }, vertical:{ show:settings.grid, color:'#e6e8ef' } },
     });
     applyCrosshair(); applyCanvas(); applyKLine();
+    if (!record.applied) {
+      a.setAutoCalcTickFlag(true);
+      chart.adjustPaneViewport(false, true, true, true, true);
+    }
     if (preserveRange && (!settings.auto || settings.lock) && prevRange.range > 0) a.setRange(prevRange);
+    if (settings.lock || (!settings.auto && preserveRange)) { lockedSpan = a.getRange().range; lockedSpace = chart.getBarSpace(); }
     a.setAutoCalcTickFlag(settings.auto && !settings.lock);
-    if (settings.lock) { lockedSpan = a.getRange().range; lockedSpace = chart.getBarSpace(); }
     if (!record.applied || record.rightBars!==settings.rightBars) chart.setOffsetRightDistance(settings.rightBars * chart.getBarSpace());
     document.getElementById('chartStage')?.classList.toggle('y-axis-left', settings.position==='left');
     if (plus && !settings.plus) plus.hidden = true;

@@ -440,6 +440,7 @@
   }
 
   function initChart() {
+    const prevBarSpace = state.chart && state.barSpaceSymbol === state.symbol ? state.chart.getBarSpace?.() : null;
     state.watermarkObserver?.disconnect();
     if (state.chart) {
       try { klinecharts.dispose('chart'); } catch (e) { /* container already gone */ }
@@ -469,13 +470,24 @@
     const bars = displayBars();
     chart.applyNewData(bars);
     // default bar spacing shows only ~170 bars; 3px gives ~370, better for daily review
-    try { chart.setBarSpace(3); } catch (e) { /* older build */ }
+    try { chart.setBarSpace(Number.isFinite(prevBarSpace) && prevBarSpace >= 2 && prevBarSpace <= 18 ? prevBarSpace : 3); } catch (e) { /* older build */ }
+    state.barSpaceSymbol = state.symbol;
     state.chart = chart;
     window.ChartSite.indicators?.attach(chart, state.interval, decimals);
     window.ChartSite.priceAxis?.attach(chart);
     subscribe(chart);
     restoreOverlays(chart, bars);
     syncOverlayVisibility();
+    chart.resize?.();
+    chart.adjustPaneViewport?.(true, true, true, true, true);
+    chart.scrollToRealTime?.();
+    requestAnimationFrame(() => {
+      if (state.chart !== chart) return;
+      chart.resize?.();
+      chart.adjustPaneViewport?.(true, true, true, true, true);
+      updateWatermark(chart);
+      window.ChartSite.indicators?.refreshMainLegend?.();
+    });
     updateWatermark(chart);
     state.watermarkObserver = new ResizeObserver(() => updateWatermark(chart));
     state.watermarkObserver.observe(chart.getDom('candle_pane', 'main'));
@@ -510,22 +522,41 @@
       : 86400000;
   }
 
-  function mapOverlayPointsForBars(points, bars) {
+  function intervalApproxMs(iv) {
+    const match = /^(\d+)([mhdwMy])$/.exec(iv || '');
+    return match ? Number(match[1]) * ({ m: 60000, h: 3600000, d: 86400000, w: 604800000, M: 2592000000, y: 31536000000 })[match[2]] : 0;
+  }
+
+  function mapOverlayPointsForBars(points, bars, sourceInterval) {
     if (!bars?.length) return (points || []).map(p => ({ ...p }));
     const step = computeBarStepMs(bars);
     const first = bars[0].timestamp, last = bars.at(-1).timestamp;
+    const sourceStep = intervalApproxMs(sourceInterval);
+    const calendarStep = bars.length >= 20 ? Math.max(step, (last - first) / (bars.length - 1)) : step;
     return (points || []).map(p => {
       const { timestamp, value } = p || {};
       if (!Number.isFinite(timestamp)) return { ...p };
-      if (timestamp < first - step / 2) return { dataIndex: Math.round((timestamp - first) / step), value };
-      if (timestamp > last + step / 2) return { dataIndex: bars.length - 1 + Math.round((timestamp - last) / step), value };
+      if (timestamp < first - step / 2 || timestamp > last + step / 2) {
+        const dt = timestamp < first ? timestamp - first : timestamp - last;
+        const effectiveStep = Math.abs(dt) <= step * 4 ? step : calendarStep;
+        const offset = Math.round(dt / effectiveStep);
+        return { dataIndex: Math.max(-50000, Math.min(bars.length + 50000, (timestamp < first ? 0 : bars.length - 1) + offset)), value };
+      }
       let lo = 0, hi = bars.length - 1;
       while (lo < hi) {
         const mid = Math.ceil((lo + hi) / 2);
         if (bars[mid].timestamp <= timestamp) lo = mid;
         else hi = mid - 1;
       }
-      return { timestamp: bars[lo].timestamp, value };
+      if (sourceStep > step * 1.1) {
+        // Prefer the first available target candle in the source candle's window.
+        const candidate = bars[lo].timestamp >= timestamp ? lo : lo + 1;
+        if (bars[candidate]?.timestamp < timestamp + sourceStep) return { timestamp: bars[candidate].timestamp, value };
+        if (bars[lo].timestamp >= timestamp - step * 0.5 && bars[lo].timestamp < timestamp + sourceStep) return { timestamp: bars[lo].timestamp, value };
+      }
+      const next = bars[lo + 1];
+      const nearest = next && Math.abs(next.timestamp - timestamp) < Math.abs(bars[lo].timestamp - timestamp) ? next : bars[lo];
+      return { timestamp: nearest.timestamp, value };
     });
   }
 
@@ -547,7 +578,10 @@
           (prev.value === p.value || Math.abs(prev.value - p.value) <= 1e-9)) return { ...snap.origPoints[i] };
       if (Number.isFinite(p.timestamp) || !Number.isFinite(p.dataIndex) || !bars.length) return p;
       const index = Math.round(p.dataIndex);
-      return { timestamp: bars[index]?.timestamp ?? bars[0].timestamp + index * computeBarStepMs(bars), value: p.value };
+      const step = computeBarStepMs(bars);
+      const timestamp = index >= bars.length ? bars.at(-1).timestamp + (index - (bars.length - 1)) * step
+        : index < 0 ? bars[0].timestamp + index * step : bars[index].timestamp;
+      return { timestamp, value: p.value };
     });
     if (fromChart === true) mappedPointSnapshots.set(o.id, { origPoints: points, mappedPoints, barsRef: bars });
     const out = { id: o.id, name: o.name, points };
@@ -568,6 +602,7 @@
         return;
       }
       const isExisting = state.overlays.some((x) => x.id === overlay.id);
+      if (!overlay.extendData?.sourceInterval && state.interval) overlay.extendData = { ...overlay.extendData, sourceInterval: state.interval };
       pushDrawingUndo();
       state.overlays = state.overlays.filter((x) => x.id !== overlay.id);
       state.overlays.push(strip(overlay, true));
@@ -612,7 +647,7 @@
     for (const ov of state.overlays) {
       try {
         const origPoints = JSON.parse(JSON.stringify(ov.points || []));
-        const mappedPoints = mapOverlayPointsForBars(origPoints, barsRef);
+        const mappedPoints = mapOverlayPointsForBars(origPoints, barsRef, ov.extendData?.sourceInterval);
         const spec = {
           id: ov.id,
           groupId: 'tv_drawings',
@@ -641,7 +676,12 @@
           } : { ...p }));
         }
         ov.id = id;
-        mappedPointSnapshots.set(id, { origPoints, mappedPoints: copyPoints(chart.getOverlayById(id).points), barsRef });
+        const inst = chart.getOverlayById(id);
+        if (inst && typeof inst.isDrawing === 'function' && inst.isDrawing()) {
+          inst.forceComplete?.();
+          chart.getChartStore?.().getOverlayStore?.().progressInstanceComplete?.();
+        }
+        mappedPointSnapshots.set(id, { origPoints, mappedPoints: copyPoints(inst.points), barsRef });
       } catch (e) {
         console.warn('restore overlay failed', ov.name, e);
       }
@@ -1221,7 +1261,7 @@
     state.customBars = null;
     updateChartHeader();
     state.watermarkObserver?.disconnect();
-    $('chart').hidden = true;
+    $('chartStage').classList.add('is-loading');
     $('chartWatermark').hidden = true;
     $('meta').textContent = sym.source;
     $('ohlc').title = $('ohlc').textContent = '';
@@ -1241,7 +1281,6 @@
       state.selectedOverlay = null;
       emitEvent('overlayDeselected', { overlay: null });
       state.undo = []; state.redo = []; updateUndoButtons();
-      $('chart').hidden = false;
       renderChips();
       initChart();
       state.ready = true;
@@ -1265,6 +1304,8 @@
       }
     } catch (e) {
       if (request === state.request) setStatus('加载失败：' + e.message, true);
+    } finally {
+      if (request === state.request) $('chartStage').classList.remove('is-loading');
     }
   }
 
@@ -1310,12 +1351,19 @@
   let drawingSyncRequest = 0;
   function getDrawingMtfSync() { return state.drawingMtfSync; }
 
-  async function setDrawingMtfSync(enabled) {
+  async function setDrawingMtfSync(enabled, opts = {}) {
     enabled = Boolean(enabled);
     const request = ++drawingSyncRequest;
     if (enabled === state.drawingMtfSync) return;
     if (!await flushPendingDrawingSave() || request !== drawingSyncRequest) return;
     const { symbol, interval } = state;
+    if (!symbol) {
+      state.drawingMtfSync = enabled;
+      storeSetting(DRAWING_MTF_SYNC_KEY, enabled);
+      if (!opts?.fromPrefsSync) window.ChartSiteDrawingSettings?.updateMtfSyncPref?.(enabled);
+      emitEvent('drawingMtfSyncChanged', { enabled });
+      return;
+    }
     const chartRequest = state.request;
     const query = new URLSearchParams({ symbol, interval });
     if (enabled) query.set('sync', '1');
@@ -1324,9 +1372,10 @@
       if (request !== drawingSyncRequest) return;
       if (state.saveTimers.size && !await flushPendingDrawingSave()) return;
       if (request !== drawingSyncRequest) return;
-      if (chartRequest !== state.request) return setDrawingMtfSync(enabled);
+      if (chartRequest !== state.request) return setDrawingMtfSync(enabled, opts);
       state.drawingMtfSync = enabled;
       storeSetting(DRAWING_MTF_SYNC_KEY, enabled);
+      if (!opts?.fromPrefsSync) window.ChartSiteDrawingSettings?.updateMtfSyncPref?.(enabled);
       if (state.ready && state.chart) {
         state.ready = false;
         try {
@@ -1790,6 +1839,7 @@
     addOverlayProgrammatic: (spec) => {
       if (!state.ready || !state.chart || !spec?.name) return null;
       const chart = state.chart;
+      if (!spec.extendData?.sourceInterval && state.interval) spec = { ...spec, extendData: { ...spec.extendData, sourceInterval: state.interval } };
       const id = chart.createOverlay({ groupId: 'tv_drawings', ...spec, ...overlayEvents(chart) });
       const inst = id ? chart.getOverlayById(id) : null;
       if (inst && !isTransientOverlay(inst)) {

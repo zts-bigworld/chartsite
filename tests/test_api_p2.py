@@ -37,6 +37,22 @@ class ApiTests(unittest.TestCase):
         self.client = TestClient(main.app)
         main.COUNTERS = None if hasattr(main, "COUNTERS") else None
 
+    def test_drawing_prefs_api_defaults_save_and_validation(self):
+        response = self.client.get("/api/drawing-prefs")
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.headers["cache-control"], "no-store")
+        self.assertEqual(response.json(), main.db.DEFAULT_DRAWING_PREFS)
+        prefs = {"toolDefaults": {"segment": {"color": "red"}}, "templates": {"my": {"width": 2}},
+                 "mtfSync": False, "updatedAt": 123}
+        saved = self.client.put("/api/drawing-prefs", json=prefs)
+        self.assertEqual(saved.status_code, 200, saved.text)
+        self.assertEqual(saved.json(), prefs)
+        self.assertEqual(self.client.get("/api/drawing-prefs").json(), prefs)
+        self.assertEqual(self.client.get("/api/workspace/export").json()["drawingPrefs"], prefs)
+        self.assertEqual(self.client.put("/api/drawing-prefs", json={"updatedAt": -1}).status_code, 400)
+        self.assertEqual(self.client.put("/api/drawing-prefs", json={"templates": {"bad": []}}).status_code, 422)
+        self.assertEqual(main.db.load_drawing_prefs(), prefs)
+
     def test_journal_crud_filters_and_missing_records(self):
         row = self.client.post("/api/journal", json={"symbol": "US:A", "interval": "1d",
                                                     "title": "突破", "tags": ["复盘"]})

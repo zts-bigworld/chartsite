@@ -124,6 +124,10 @@ def preset_group_summaries() -> JSONResponse:
     )
 
 
+class PresetCategoryRenameIn(BaseModel):
+    label: str
+
+
 class PresetGroupUpdateIn(BaseModel):
     name: str | None = None
     short_name: str | None = Field(None, alias="shortName")
@@ -181,6 +185,11 @@ def preset_group_reset(payload: PresetGroupResetIn | None = None) -> dict:
 @app.post("/api/preset-groups")
 def preset_group_create(payload: PresetGroupCreateIn) -> dict:
     return _preset_group_action(preset_groups.create_preset_group, **payload.model_dump())
+
+
+@app.put("/api/preset-groups/categories/{category_id}")
+def preset_category_rename(category_id: str, payload: PresetCategoryRenameIn) -> dict:
+    return _preset_group_action(preset_groups.rename_preset_category, category_id, payload.label)
 
 
 @app.get("/api/preset-groups/{group_id}")
@@ -443,6 +452,26 @@ def klines(
     if stale and not bars:
         raise HTTPException(status_code=503, detail="行情源暂不可用，稍后重试")
     return {"symbol": symbol, "interval": canonical, "count": len(bars), "bars": bars, "stale": stale}
+
+
+class DrawingPrefsIn(BaseModel):
+    toolDefaults: dict[str, dict] = Field(default_factory=dict)
+    templates: dict[str, dict] = Field(default_factory=dict)
+    mtfSync: bool = True
+    updatedAt: int = 0
+
+
+@app.get("/api/drawing-prefs")
+def get_drawing_prefs() -> JSONResponse:
+    return JSONResponse(db.load_drawing_prefs(), headers={"Cache-Control": "no-store"})
+
+
+@app.put("/api/drawing-prefs")
+def put_drawing_prefs(payload: DrawingPrefsIn) -> dict:
+    try:
+        return db.save_drawing_prefs(payload.model_dump())
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 class DrawingsIn(BaseModel):

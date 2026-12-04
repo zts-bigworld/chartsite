@@ -174,6 +174,33 @@ class SyncApiTests(IsolatedStorageTests):
         with db.connect() as conn:
             self.assertEqual(conn.execute("SELECT COUNT(*) FROM preset_groups_state").fetchone()[0], 0)
 
+    def test_category_rename_preserves_ids_groups_and_override_fields(self):
+        original = self.detail("builtin_test")
+        with db.edit_preset_groups_state() as state:
+            state["categoryOverrides"]["test"] = {"extra": "preserved"}
+        renamed = self.request_json("PUT", "/api/preset-groups/categories/test", json={"label": " 新分类 "})
+        self.assertEqual((renamed["ok"], renamed["id"], renamed["label"]), (True, "test", "新分类"))
+        category = next(cat for cat in renamed["categories"] if cat["id"] == "test")
+        self.assertTrue(category["isModified"])
+        self.assertEqual(category["label"], "新分类")
+        override = db.load_preset_groups_state()["categoryOverrides"]["test"]
+        self.assertEqual(override["extra"], "preserved")
+        self.assertGreater(override["updatedAt"], 0)
+        self.assertEqual(self.detail("builtin_test"), original)
+        custom = self.request_json("POST", "/api/preset-groups", json={
+            "name": "Custom", "newCategoryLabel": "研究", "autoFillConstituents": False})
+        category_id = custom["categoryId"]
+        renamed = self.request_json("PUT", f"/api/preset-groups/categories/{category_id}", json={"label": "自选"})
+        stored = next(cat for cat in db.load_preset_groups_state()["customCategories"] if cat["id"] == category_id)
+        self.assertEqual(stored["label"], "自选")
+        self.assertGreater(stored["updatedAt"], 0)
+        self.assertNotIn(category_id, db.load_preset_groups_state()["categoryOverrides"])
+        self.assertEqual(self.detail(custom["id"])["categoryId"], category_id)
+        before = db.load_preset_groups_state()
+        self.assertEqual(self.client.put("/api/preset-groups/categories/test", json={"label": "  "}).status_code, 400)
+        self.assertEqual(self.client.put("/api/preset-groups/categories/missing", json={"label": "x"}).status_code, 404)
+        self.assertEqual(db.load_preset_groups_state(), before)
+
     def test_custom_group_create_update_add_and_remove_are_persistent(self):
         created = self.request_json("POST", "/api/preset-groups", json={
             "name": " Custom ", "shortName": "Mine", "newCategoryLabel": "研究",

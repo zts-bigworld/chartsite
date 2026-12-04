@@ -68,8 +68,9 @@ class WorkspaceStorageTests(unittest.TestCase):
         db.create_portfolio_trade({"id": "t", "symbol": "US:SPY", "side": "buy", "qty": 1, "price": 2, "trade_ts": 123})
         exported = db.export_workspace_db()
         self.assertEqual(set(exported), {"version", "exportedAt", "watchlists", "drawings", "alerts", "customSymbols",
-                                          "journal", "portfolioTrades", "radarRules", "presetGroupsState"})
+                                          "journal", "portfolioTrades", "radarRules", "presetGroupsState", "drawingPrefs"})
         self.assertEqual(exported["presetGroupsState"], db.DEFAULT_PRESET_GROUPS_STATE)
+        self.assertEqual(exported["drawingPrefs"], db.DEFAULT_DRAWING_PREFS)
         json.dumps(exported, ensure_ascii=False, allow_nan=False)
         for _ in range(2):
             result = db.import_workspace_db(exported)
@@ -81,6 +82,38 @@ class WorkspaceStorageTests(unittest.TestCase):
         self.assertEqual(len(db.load_custom_symbols()), 1)
         self.assertEqual(len(db.list_journal_entries()), 1)
         self.assertEqual(len(db.list_portfolio_trades()), 1)
+
+    def test_drawing_prefs_persistence_validation_and_workspace_restore(self):
+        defaults = db.load_drawing_prefs()
+        self.assertEqual(defaults, db.DEFAULT_DRAWING_PREFS)
+        defaults["toolDefaults"]["segment"] = {"color": "red"}
+        self.assertEqual(db.load_drawing_prefs(), db.DEFAULT_DRAWING_PREFS)
+        prefs = {"toolDefaults": {"segment": {"color": "red"}},
+                 "templates": {"研究": {"width": 2}}, "mtfSync": False, "updatedAt": 123}
+        saved = db.save_drawing_prefs(prefs)
+        self.assertEqual(saved, prefs)
+        self.assertIsNot(saved["toolDefaults"], prefs["toolDefaults"])
+        self.assertEqual(db._validate_drawing_prefs({}), db.DEFAULT_DRAWING_PREFS)
+        self.assertEqual(db.load_drawing_prefs(), prefs)
+        self.assertEqual(db.load_drawing_prefs("other"), db.DEFAULT_DRAWING_PREFS)
+        exported = db.export_workspace_db()
+        self.assertEqual(exported["drawingPrefs"], prefs)
+        db.save_drawing_prefs({})
+        db.import_workspace_db(exported)
+        self.assertEqual(db.load_drawing_prefs(), prefs)
+        db.import_workspace_db({"version": 1})
+        self.assertEqual(db.load_drawing_prefs(), prefs)
+        for bad in ([], {"toolDefaults": []}, {"toolDefaults": {1: {}}},
+                    {"templates": {"bad": []}}, {"mtfSync": 1}, {"updatedAt": True},
+                    {"updatedAt": -1}, {"updatedAt": 1.5}):
+            with self.subTest(bad=bad):
+                with self.assertRaises(ValueError):
+                    db.save_drawing_prefs(bad)
+                with self.assertRaises(ValueError):
+                    db.import_workspace_db({"drawingPrefs": bad, "journal": [
+                        {"id": "invalid-prefs", "symbol": "TEST", "interval": "1d"}]})
+                self.assertEqual(db.load_drawing_prefs(), prefs)
+                self.assertEqual(db.list_journal_entries(), [])
 
     def test_export_not_truncated_by_crud_default_limit(self):
         with db.connect() as conn:
@@ -122,16 +155,21 @@ class WorkspaceStorageTests(unittest.TestCase):
         self.assertEqual(db.load_custom_symbols(), {})
 
     def test_import_database_error_rolls_back_all_tables(self):
+        prefs = {"mtfSync": False, "updatedAt": 10}
+        db.save_drawing_prefs(prefs)
+        original_prefs = db.load_drawing_prefs()
         insert = db._insert_record
         def fail_second(conn, table, row, **kwargs):
             if table == "portfolio_trades":
                 raise sqlite3.IntegrityError("simulated write failure")
             return insert(conn, table, row, **kwargs)
-        payload = {"journal": [{"id": "j", "symbol": "TEST", "interval": "1d"}], "portfolioTrades": [
+        payload = {"drawingPrefs": {"mtfSync": True, "updatedAt": 20},
+                   "journal": [{"id": "j", "symbol": "TEST", "interval": "1d"}], "portfolioTrades": [
             {"id": "t", "symbol": "TEST", "side": "buy", "qty": 1, "price": 1, "trade_ts": 123}]}
         with patch.object(db, "_insert_record", side_effect=fail_second), self.assertRaises(sqlite3.IntegrityError):
             db.import_workspace_db(payload)
         self.assertEqual(db.list_journal_entries(), [])
+        self.assertEqual(db.load_drawing_prefs(), original_prefs)
 
 
 class RotationTests(unittest.TestCase):

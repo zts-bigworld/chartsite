@@ -229,7 +229,23 @@
 
   /* ---------------- register custom KLineChart v9 overlays ---------------- */
 
-  klinecharts.registerOverlay({
+  // Keep validation local to this catalog, including later replacement registrations.
+  function registerOverlay(definition) {
+    const build = definition.createPointFigures;
+    klinecharts.registerOverlay({
+      ...definition,
+      createPointFigures(args) {
+        const coordinates = args?.coordinates;
+        const bounding = args?.bounding;
+        if (!Array.isArray(coordinates) || !coordinates.every(isPt)) return [];
+        if (!bounding || !Number.isFinite(bounding.width) || !Number.isFinite(bounding.height)
+          || bounding.width <= 0 || bounding.height <= 0) return [];
+        return sanitizeFigures(build.call(this, args) || [], bounding);
+      },
+    });
+  }
+
+  registerOverlay({
     name: 'tvRect',
     totalStep: 3,
     needDefaultPointFigure: true,
@@ -241,8 +257,8 @@
       const ext = st.ext;
       const r = normRect(coordinates[0].x, coordinates[0].y, coordinates[1].x, coordinates[1].y);
       const right = r.x + r.width;
-      if (ext.extend === 'left' || ext.extend === 'both') r.x = 0;
-      r.width = (ext.extend === 'right' || ext.extend === 'both' ? bounding.width : right) - r.x;
+      if (ext.extend === 'left' || ext.extend === 'both') r.x = Math.min(0, r.x);
+      r.width = (ext.extend === 'right' || ext.extend === 'both' ? Math.max(bounding.width, right) : right) - r.x;
       const figs = [
         {
           type: 'rect',
@@ -273,7 +289,7 @@
     },
   });
 
-  klinecharts.registerOverlay({
+  registerOverlay({
     name: 'tvTriangle',
     totalStep: 4,
     needDefaultPointFigure: true,
@@ -305,7 +321,7 @@
     },
   });
 
-  klinecharts.registerOverlay({
+  registerOverlay({
     name: 'tvCircle',
     totalStep: 3,
     needDefaultPointFigure: true,
@@ -335,7 +351,7 @@
     },
   });
 
-  klinecharts.registerOverlay({
+  registerOverlay({
     name: 'tvCurve',
     totalStep: 4,
     needDefaultPointFigure: true,
@@ -422,7 +438,7 @@
     return figs;
   }
 
-  klinecharts.registerOverlay({
+  registerOverlay({
     name: 'tvPath',
     totalStep: 50,
     needDefaultPointFigure: true,
@@ -437,7 +453,7 @@
     },
   });
 
-  klinecharts.registerOverlay({
+  registerOverlay({
     name: 'tvBrush',
     totalStep: 2,
     needDefaultPointFigure: false,
@@ -450,7 +466,7 @@
     },
   });
 
-  klinecharts.registerOverlay({
+  registerOverlay({
     name: 'tvElliottWave',
     totalStep: 7,
     needDefaultPointFigure: true,
@@ -499,7 +515,7 @@
     },
   });
 
-  klinecharts.registerOverlay({
+  registerOverlay({
     name: 'tvHeadShoulders',
     totalStep: 8,
     needDefaultPointFigure: true,
@@ -586,7 +602,7 @@
     },
   });
 
-  klinecharts.registerOverlay({
+  registerOverlay({
     name: 'tvFibRetracement',
     totalStep: 3,
     needDefaultPointFigure: true,
@@ -658,7 +674,7 @@
     },
   });
 
-  klinecharts.registerOverlay({
+  registerOverlay({
     name: 'tvFibExtension',
     totalStep: 4,
     needDefaultPointFigure: true,
@@ -784,7 +800,7 @@
     return figs;
   }
 
-  klinecharts.registerOverlay({
+  registerOverlay({
     name: 'tvPriceRange',
     totalStep: 3,
     needDefaultPointFigure: true,
@@ -794,7 +810,7 @@
       renderRangeFigures(coordinates, overlay, precision, '#2962ff'),
   });
 
-  klinecharts.registerOverlay({
+  registerOverlay({
     name: 'tvRuler',
     totalStep: 3,
     needDefaultPointFigure: false,
@@ -891,7 +907,7 @@
     return figs;
   }
 
-  klinecharts.registerOverlay({
+  registerOverlay({
     name: 'tvLongPosition',
     totalStep: 4,
     needDefaultPointFigure: true,
@@ -900,7 +916,7 @@
     createPointFigures: (args) => renderPosition(true, args),
   });
 
-  klinecharts.registerOverlay({
+  registerOverlay({
     name: 'tvShortPosition',
     totalStep: 4,
     needDefaultPointFigure: true,
@@ -909,7 +925,7 @@
     createPointFigures: (args) => renderPosition(false, args),
   });
 
-  klinecharts.registerOverlay({
+  registerOverlay({
     name: 'tvCallout',
     totalStep: 3,
     needDefaultPointFigure: true,
@@ -957,7 +973,7 @@
     },
   });
 
-  klinecharts.registerOverlay({
+  registerOverlay({
     name: 'tvText',
     totalStep: 2,
     needDefaultPointFigure: true,
@@ -990,7 +1006,7 @@
     },
   });
 
-  klinecharts.registerOverlay({
+  registerOverlay({
     name: 'tvTrendAngle',
     totalStep: 3,
     needDefaultPointFigure: true,
@@ -1034,7 +1050,7 @@
     },
   });
 
-  klinecharts.registerOverlay({
+  registerOverlay({
     name: 'tvFlagMark',
     totalStep: 2,
     needDefaultPointFigure: true,
@@ -1139,13 +1155,63 @@
       case 'csImage': return FIN(a.x) && FIN(a.y) && FIN(a.width) && FIN(a.height) && a.width >= 0 && a.height >= 0;
       case 'circle': return FIN(a.x) && FIN(a.y) && FIN(a.r) && a.r > 0;
       case 'arc': return FIN(a.x) && FIN(a.y) && FIN(a.r) && a.r > 0 && FIN(a.startAngle) && FIN(a.endAngle);
+      case 'stickerGlyph': return FIN(a.x) && FIN(a.y) && FIN(a.sz) && a.sz > 0;
       case 'text':
       case 'rectText': return FIN(a.x) && FIN(a.y) && a.text != null && String(a.text).length > 0;
       default: return false;
     }
   }
 
-  function sanitizeFigures(figs) {
+  function safeFigureAttrs(type, attrs, bounding) {
+    const lo = -bounding.width * 2, hi = bounding.width * 3;
+    const inside = (p) => p.x >= lo && p.x <= hi;
+    const atX = (a, b, x) => ({ x, y: a.y + (b.y - a.y) * ((x - a.x) / (b.x - a.x)) });
+    if (type === 'line') {
+      const points = attrs.coordinates;
+      if (points.every(inside)) return [attrs];
+      const segments = [];
+      let path = [];
+      for (let i = 1; i < points.length; i++) {
+        let a = points[i - 1], b = points[i];
+        if ((a.x < lo && b.x < lo) || (a.x > hi && b.x > hi)) {
+          if (path.length >= 2) segments.push({ ...attrs, coordinates: path });
+          path = [];
+          continue;
+        }
+        const start = inside(a) ? a : atX(a, b, a.x < lo ? lo : hi);
+        const end = inside(b) ? b : atX(a, b, b.x < lo ? lo : hi);
+        if (!path.length) path.push(start);
+        path.push(end);
+        if (!inside(b)) {
+          segments.push({ ...attrs, coordinates: path });
+          path = [];
+        }
+      }
+      if (path.length >= 2) segments.push({ ...attrs, coordinates: path });
+      return segments;
+    }
+    if (type === 'polygon') {
+      let points = attrs.coordinates;
+      for (const [edge, keep] of [[lo, (p) => p.x >= lo], [hi, (p) => p.x <= hi]]) {
+        const clipped = [];
+        for (let i = 0; i < points.length; i++) {
+          const a = points[(i + points.length - 1) % points.length], b = points[i];
+          if (keep(a) !== keep(b)) clipped.push(atX(a, b, edge));
+          if (keep(b)) clipped.push(b);
+        }
+        points = clipped;
+      }
+      return points.length >= 3 ? [{ ...attrs, coordinates: points }] : [];
+    }
+    if (type === 'rect') {
+      // Intersect both edges; clamping only the origin invents large filled boxes.
+      const x = Math.max(lo, attrs.x), right = Math.min(hi, attrs.x + attrs.width);
+      return right >= x ? [{ ...attrs, x, width: right - x }] : [];
+    }
+    return [attrs];
+  }
+
+  function sanitizeFigures(figs, bounding) {
     const out = [];
     for (const f of figs) {
       if (!f || !f.type) continue;
@@ -1155,6 +1221,13 @@
         if (!attrs.length) continue;
       } else if (!finiteAttr(f.type, attrs)) {
         continue;
+      }
+      if (bounding) {
+        const safe = (Array.isArray(attrs) ? attrs : [attrs])
+          .flatMap((a) => safeFigureAttrs(f.type, a, bounding))
+          .filter((a) => finiteAttr(f.type, a));
+        if (!safe.length) continue;
+        attrs = Array.isArray(attrs) || safe.length > 1 ? safe : safe[0];
       }
       let styles = f.styles;
       if (f.type === 'line' || f.type === 'arc') {
@@ -1172,7 +1245,7 @@
   const NEW_OVERLAYS = [];
   function reg(name, totalStep, minCoords, build, extra = {}) {
     NEW_OVERLAYS.push(name);
-    klinecharts.registerOverlay({
+    registerOverlay({
       name,
       totalStep,
       needDefaultPointFigure: true,
@@ -1185,7 +1258,7 @@
         const bd = args.bounding;
         if (!bd || !(bd.width > 0) || !(bd.height > 0)) return [];
         try {
-          return sanitizeFigures(build(args, coords) || []);
+          return build(args, coords) || [];
         } catch (err) {
           B2.renderErrors += 1;
           B2.lastError = `${name}: ${String((err && err.stack) || err)}`;
@@ -3139,8 +3212,8 @@
       if (extLeft)  start = { x: c0.x, y: 0 };
       if (extRight) end   = { x: c1.x, y: bnd.height };
     } else {
-      if (extLeft)  { const t = -c0.x / dx; start = { x: 0, y: c0.y + t * dy }; }
-      if (extRight) { const t = (bnd.width - c0.x) / dx; end = { x: bnd.width, y: c0.y + t * dy }; }
+      if (extLeft)  { const x = Math.min(0, c0.x, c1.x); const t = (x - c0.x) / dx; start = { x, y: c0.y + t * dy }; }
+      if (extRight) { const x = Math.max(bnd.width, c0.x, c1.x); const t = (x - c0.x) / dx; end = { x, y: c0.y + t * dy }; }
     }
     return [start, end];
   }
@@ -3187,7 +3260,7 @@
       priceLine:              { totalStep: 2, twoPoints: false },
     };
     for (const [name, cfg] of Object.entries(configs)) {
-      klinecharts.registerOverlay({
+      registerOverlay({
         name,
         totalStep: cfg.totalStep,
         needDefaultPointFigure: true,
@@ -3209,7 +3282,7 @@
           } else if (name === 'horizontalStraightLine') {
             start = { x: 0, y: c0.y }; end = { x: bounding.width, y: c0.y };
           } else if (name === 'horizontalRayLine') {
-            start = { x: c0.x, y: c0.y }; end = { x: bounding.width, y: c0.y };
+            start = { x: c0.x, y: c0.y }; end = { x: Math.max(c0.x, bounding.width), y: c0.y };
           } else if (name === 'horizontalSegment') {
             start = { x: c0.x, y: c0.y }; end = { x: c1.x, y: c0.y };
           } else {
@@ -3245,7 +3318,7 @@
   })();
 
   // --- ENHANCED parallelStraightLine (3-point perpendicular-offset channel) ---
-  klinecharts.registerOverlay({
+  registerOverlay({
     name: 'parallelStraightLine',
     totalStep: 4,
     needDefaultPointFigure: true,
@@ -3300,7 +3373,7 @@
   });
 
   // --- ENHANCED tvFibRetracement (overrides existing registration) ---
-  klinecharts.registerOverlay({
+  registerOverlay({
     name: 'tvFibRetracement',
     totalStep: 3,
     needDefaultPointFigure: true,
@@ -3330,8 +3403,8 @@
       const c0 = coordinates[0], c1 = coordinates[1];
       const rawLevels  = Array.isArray(ext.levels) ? ext.levels : DEFAULT_FIB_RET_LEVELS;
       const activeLevels = rawLevels.filter((lv) => lv.enabled !== false);
-      const x1 = extLeft ? 0 : Math.min(c0.x, c1.x);
-      const x2 = extRight ? bounding.width : Math.max(c0.x, c1.x, Math.min(bounding.width - 12, x1 + 220));
+      const x1 = extLeft ? Math.min(0, c0.x, c1.x) : Math.min(c0.x, c1.x);
+      const x2 = extRight ? Math.max(bounding.width, c0.x, c1.x) : Math.max(c0.x, c1.x, Math.min(bounding.width - 12, x1 + 220));
       const textX    = labelH === 'right' ? x2 - 4 : x1 + 4;
       const textAlig = labelH === 'right' ? 'right' : 'left';
       const figs = [];
@@ -3357,7 +3430,7 @@
   });
 
   // --- ENHANCED tvFibExtension (overrides existing registration) ---
-  klinecharts.registerOverlay({
+  registerOverlay({
     name: 'tvFibExtension',
     totalStep: 4,
     needDefaultPointFigure: true,
@@ -3379,8 +3452,8 @@
       const extDir = ext.extend || 'right';
       const extLeft = extDir === 'left' || extDir === 'both';
       const extRight = extDir === 'right' || extDir === 'both';
-      const x1 = extLeft ? 0 : c2.x;
-      const x2 = extRight ? bounding.width : (extLeft ? c2.x : Math.min(bounding.width - 10, Math.max(c2.x + 180, c2.x)));
+      const x1 = extLeft ? Math.min(0, c2.x) : c2.x;
+      const x2 = extRight ? Math.max(bounding.width, c2.x) : (extLeft ? c2.x : Math.max(c2.x, Math.min(bounding.width - 10, c2.x + 180)));
       const showBg    = ext.showBackground !== false;
       const bgAlpha   = ext.fillAlpha == null ? 8 : st.fillAlpha;
       const useSingle = Boolean(ext.useSingleColor);
@@ -3414,7 +3487,7 @@
   });
 
   // --- tvFibChannel (new registration) ---
-  klinecharts.registerOverlay({
+  registerOverlay({
     name: 'tvFibChannel',
     totalStep: 4,
     needDefaultPointFigure: true,
@@ -3543,7 +3616,7 @@
   }
 
   // --- tvSticker overlay ---
-  klinecharts.registerOverlay({
+  registerOverlay({
     name: 'tvSticker',
     totalStep: 2,
     needDefaultPointFigure: true,

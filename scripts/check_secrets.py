@@ -184,7 +184,7 @@ def skipped(path: str) -> bool:
     return any(part in SKIP_DIRS for part in PurePosixPath(path).parts) or path in SKIP_FILES
 
 
-def scan_repo(root: Path) -> tuple[int, list[tuple[str, int, str]]]:
+def scan_repo(root: Path, *, skip_runtime_content: bool = False) -> tuple[int, list[tuple[str, int, str]]]:
     issues: set[tuple[str, int, str]] = set()
     files: set[str] = set()
 
@@ -192,6 +192,9 @@ def scan_repo(root: Path) -> tuple[int, list[tuple[str, int, str]]]:
         issues.add((str(error.filename or "."), 1, "cannot enumerate directory"))
 
     for directory, dirs, names in os.walk(root, onerror=walk_error):
+        if skip_runtime_content and Path(directory) == root and "data" in dirs:
+            issues.add(("data/", 1, "runtime data directory is forbidden in a clean package"))
+            dirs.remove("data")
         dirs[:] = sorted(name for name in dirs if name not in SKIP_DIRS)
         for name in dirs:
             entry = Path(directory) / name
@@ -223,11 +226,15 @@ def scan_repo(root: Path) -> tuple[int, list[tuple[str, int, str]]]:
         except (OSError, subprocess.CalledProcessError, ValueError):
             issues.add((".git", 1, "cannot inspect tracked files"))
 
-    if (root / "data").exists():
+    if not skip_runtime_content and (root / "data").exists():
         issues.add(("data/", 1, "runtime data directory is forbidden in a clean package"))
     for path in sorted(files):
         if forbidden_path(path):
             issues.add((path, 1, "environment/database/runtime data artifact"))
+        # Permit source validation without opening user-excluded runtime artifacts.
+        name = PurePosixPath(path).name.lower()
+        if skip_runtime_content and (forbidden_path(path) or name.startswith(".env") or ".env." in name):
+            continue
         entry = root / path
         if entry.is_symlink():
             issues.add((path, 1, "file symlink cannot be scanned"))
@@ -252,7 +259,7 @@ def scan_repo(root: Path) -> tuple[int, list[tuple[str, int, str]]]:
 
 
 def main() -> int:
-    scanned, issues = scan_repo(ROOT)
+    scanned, issues = scan_repo(ROOT, skip_runtime_content=os.environ.get("CHARTSITE_CHECK_SKIP_RUNTIME_CONTENT") == "1")
     if issues:
         for path, line, message in issues:
             print(f"{path}:{line}: {message}")

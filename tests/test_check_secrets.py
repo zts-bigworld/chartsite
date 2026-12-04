@@ -135,6 +135,18 @@ class RepoScanTests(unittest.TestCase):
             scanned, issues = gate.scan_repo(root)
         self.assertEqual((scanned, issues), (1, [("locked.txt", 1, "cannot read file")]))
 
+    def test_runtime_content_exclusion_does_not_open_files(self):
+        root = Path("/synthetic-chartsite")
+        directories = ["data"]
+        with patch.object(gate.os, "walk", return_value=[(root, directories, [".env", ".env.example"])]), \
+             patch.object(Path, "exists", return_value=False), \
+             patch.object(Path, "is_symlink", return_value=False), \
+             patch.object(Path, "read_bytes", side_effect=AssertionError("runtime file was opened")):
+            scanned, issues = gate.scan_repo(root, skip_runtime_content=True)
+        self.assertEqual(scanned, 2)
+        self.assertEqual(directories, [])
+        self.assertEqual({path for path, _, _ in issues}, {".env", "data/"})
+
 
 if __name__ == "__main__":
     unittest.main()

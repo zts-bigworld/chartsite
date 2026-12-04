@@ -19,6 +19,7 @@ _DEFAULT_DB = Path("/opt/chartsite/data/charts.db")
 _LOCAL_DB = Path(__file__).resolve().parent.parent / "data" / "charts.db"
 DB_PATH = os.environ.get("CHARTSITE_DB") or (str(_DEFAULT_DB) if _DEFAULT_DB.parent.exists() else str(_LOCAL_DB))
 SYNC_DRAWINGS_INTERVAL = "__all__"
+DEFAULT_DRAWING_PREFS = {"toolDefaults": {}, "templates": {}, "mtfSync": True, "updatedAt": 0}
 DEFAULT_PRESET_GROUPS_STATE = {
     "customCategories": [], "categoryOverrides": {}, "customGroups": {}, "groupOverrides": {},
 }
@@ -43,6 +44,12 @@ CREATE TABLE IF NOT EXISTS drawings (
     payload    TEXT NOT NULL,
     updated_at INTEGER NOT NULL,
     PRIMARY KEY (symbol, interval)
+) WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS drawing_prefs (
+    id TEXT PRIMARY KEY,
+    payload TEXT NOT NULL,
+    updated_at INTEGER NOT NULL
 ) WITHOUT ROWID;
 
 CREATE TABLE IF NOT EXISTS watchlists (
@@ -273,6 +280,50 @@ def load_drawings_synced(symbol: str) -> list[dict]:
                 (*key, json.dumps(overlays, ensure_ascii=False), int(time.time())),
             )
         return overlays
+
+
+def _validate_drawing_prefs(payload: dict) -> dict:
+    if not isinstance(payload, dict):
+        raise ValueError("drawingPrefs must be an object")
+    prefs = DEFAULT_DRAWING_PREFS | payload
+    for key in ("toolDefaults", "templates"):
+        records = prefs[key]
+        if not isinstance(records, dict) or not all(
+            isinstance(name, str) and isinstance(record, dict) for name, record in records.items()
+        ):
+            raise ValueError(f"drawingPrefs {key} must be an object of objects")
+    if not isinstance(prefs["mtfSync"], bool):
+        raise ValueError("drawingPrefs mtfSync must be a boolean")
+    if type(prefs["updatedAt"]) is not int or prefs["updatedAt"] < 0:
+        raise ValueError("drawingPrefs updatedAt must be a nonnegative integer")
+    json.dumps(payload, ensure_ascii=False, allow_nan=False)
+    return deepcopy(prefs)
+
+
+def _read_drawing_prefs(conn, id: str) -> dict:
+    row = conn.execute("SELECT payload FROM drawing_prefs WHERE id=?", (id,)).fetchone()
+    return deepcopy(DEFAULT_DRAWING_PREFS) | (json.loads(row[0]) if row else {})
+
+
+def load_drawing_prefs(id: str = "default") -> dict:
+    with connect() as conn:
+        return _read_drawing_prefs(conn, id)
+
+
+def _write_drawing_prefs(conn, payload: dict, id: str) -> None:
+    prefs = deepcopy(DEFAULT_DRAWING_PREFS) | payload
+    conn.execute(
+        "INSERT INTO drawing_prefs VALUES (?, ?, ?) ON CONFLICT(id) DO UPDATE SET"
+        " payload=excluded.payload, updated_at=excluded.updated_at",
+        (id, json.dumps(prefs, ensure_ascii=False, allow_nan=False), prefs["updatedAt"]),
+    )
+
+
+def save_drawing_prefs(payload: dict, id: str = "default") -> dict:
+    prefs = _validate_drawing_prefs(payload)
+    with connect() as conn:
+        _write_drawing_prefs(conn, prefs, id)
+    return prefs
 
 
 def _read_preset_groups_state(conn, id: str) -> dict:
@@ -770,6 +821,7 @@ def export_workspace_db() -> dict:
                       "portfolio_trades", "radar_rules"):
             tables[table] = [dict(r) for r in conn.execute(f"SELECT * FROM {table}").fetchall()]
         preset_groups_state = _read_preset_groups_state(conn, "default")
+        drawing_prefs = _read_drawing_prefs(conn, "default")
     watchlists = next((json.loads(r["payload"]) for r in tables["watchlists"] if r["id"] == "default"), None)
     return {"version": 1, "exportedAt": int(time.time() * 1000), "watchlists": watchlists,
             "drawings": tables["drawings"], "alerts": [_decode_record(r) for r in tables["alerts"]],
@@ -777,7 +829,7 @@ def export_workspace_db() -> dict:
             "journal": [_decode_record(r) for r in tables["journal_entries"]],
             "portfolioTrades": tables["portfolio_trades"],
             "radarRules": [_decode_record(r) for r in tables["radar_rules"]],
-            "presetGroupsState": preset_groups_state}
+            "presetGroupsState": preset_groups_state, "drawingPrefs": drawing_prefs}
 
 
 def _validate_preset_groups_state(state: dict) -> None:
@@ -852,6 +904,8 @@ def import_workspace_db(payload: dict) -> dict:
     json.dumps(payload, ensure_ascii=False, allow_nan=False)
     if "presetGroupsState" in payload:
         _validate_preset_groups_state(payload["presetGroupsState"])
+    if "drawingPrefs" in payload:
+        _validate_drawing_prefs(payload["drawingPrefs"])
     mapping = {"drawings": "drawings", "alerts": "alerts", "customSymbols": "custom_symbols",
                "journal": "journal_entries", "portfolioTrades": "portfolio_trades", "radarRules": "radar_rules"}
     staged = {}
@@ -928,6 +982,8 @@ def import_workspace_db(payload: dict) -> dict:
     with connect() as conn:
         if "presetGroupsState" in payload:
             _write_preset_groups_state(conn, payload["presetGroupsState"], "default")
+        if "drawingPrefs" in payload:
+            _write_drawing_prefs(conn, payload["drawingPrefs"], "default")
         if watchlists is not None:
             existing = conn.execute("SELECT payload FROM watchlists WHERE id='default'").fetchone()
             current = json.loads(existing[0]) if existing else {"lists": []}

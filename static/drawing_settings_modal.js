@@ -9,6 +9,21 @@
 
   const TEMPLATES_KEY = 'chartsite.drawingTemplates.v1';
   const DEFAULTS_KEY  = 'chartsite.drawingDefaults.v1';
+  const PREFS_META_KEY = 'chartsite.drawingPrefsMeta.v1';
+  const MTF_SYNC_KEY = 'chartsite.drawingMtfSync.v1';
+  const DEFAULT_FIELDS = new Set(('color lineWidth lineStyle fillColor bgColor fillAlpha bgAlpha showBackground textColor fontSize bold italic startMarker endMarker markerSize nodeMarker extend extendLeft extendRight reverse levels channelLevels useSingleColor singleColor showPrices showValues valuesFormat labelAlignH labelAlignV showPrice showStats showMidline midlineColor midlineStyle stickerId stickerSize entryColor profitColor stopColor compactLabels vpRows vaPct pocColor upColor downColor showBands visibility textAlignH textAlignV showTrendLine trendLineColor trendLineStyle highlightAlpha levelFormat showLabels leftEnd rightEnd direction').split(' '));
+
+  function sanitizeToolDefault(ext) {
+    return JSON.parse(JSON.stringify(Object.fromEntries(Object.entries(ext || {}).filter(([key]) => DEFAULT_FIELDS.has(key)))));
+  }
+  function cleanDefaults(data) {
+    return Object.fromEntries(Object.entries(data || {}).filter(([, value]) => value && typeof value === 'object' && !Array.isArray(value))
+      .map(([tool, value]) => [tool, sanitizeToolDefault(value)]));
+  }
+  function cleanTemplates(data) {
+    return Object.fromEntries(Object.entries(data || {}).filter(([, value]) => value && typeof value === 'object' && !Array.isArray(value))
+      .map(([tool, value]) => [tool, cleanDefaults(value)]));
+  }
 
   const FIB_TOOLS     = new Set(['tvFibRetracement','tvFibExtension','tvFibChannel']);
   const CHANNEL_TOOLS = new Set(['parallelStraightLine','tvFlatChannel','tvDisjointChannel','tvRegressionTrend','tvPitchfork','tvSchiffPitchfork']);
@@ -21,10 +36,63 @@
   const HIDE_TEXT_TAB = new Set(['tvBrush','tvHighlighter','tvSticker','tvPriceLabel']);
 
   /* ---- localStorage helpers ---- */
-  function rdTpl() { try { return JSON.parse(localStorage.getItem(TEMPLATES_KEY)||'{}'); } catch(_) { return {}; } }
-  function svTpl(d) { try { localStorage.setItem(TEMPLATES_KEY,JSON.stringify(d)); } catch(_) {} }
-  function rdDef() { try { return JSON.parse(localStorage.getItem(DEFAULTS_KEY)||'{}'); } catch(_) { return {}; } }
-  function svDef(d) { try { localStorage.setItem(DEFAULTS_KEY,JSON.stringify(d)); } catch(_) {} }
+  function rdTpl() { try { return cleanTemplates(JSON.parse(localStorage.getItem(TEMPLATES_KEY)||'{}')); } catch(_) { return {}; } }
+  function svTpl(d) { try { localStorage.setItem(TEMPLATES_KEY,JSON.stringify(cleanTemplates(d))); } catch(_) {} bumpPrefs(); }
+  function rdDef() { try { return cleanDefaults(JSON.parse(localStorage.getItem(DEFAULTS_KEY)||'{}')); } catch(_) { return {}; } }
+  function svDef(d) { try { localStorage.setItem(DEFAULTS_KEY,JSON.stringify(cleanDefaults(d))); } catch(_) {} bumpPrefs(); }
+
+  let prefsTimer = null;
+  let prefsWrites = Promise.resolve();
+  let prefsReadRequest = 0;
+  let mtfSyncPref = CS.getDrawingMtfSync?.() ?? true;
+  let prefsUpdatedAt = readPrefsUpdatedAt();
+  function readPrefsUpdatedAt() {
+    try { return Number(JSON.parse(localStorage.getItem(PREFS_META_KEY) || '{}').updatedAt) || 0; } catch (_) { return 0; }
+  }
+  function writePrefsMeta(updatedAt) {
+    prefsUpdatedAt = updatedAt;
+    try { localStorage.setItem(PREFS_META_KEY, JSON.stringify({ updatedAt })); } catch (_) {}
+  }
+  function bumpPrefs() {
+    writePrefsMeta(Math.max(Date.now(), readPrefsUpdatedAt() + 1, prefsUpdatedAt + 1));
+    syncPrefsToServer();
+  }
+  function syncPrefsToServer() {
+    clearTimeout(prefsTimer);
+    prefsTimer = setTimeout(() => {
+      const payload = { toolDefaults: rdDef(), templates: rdTpl(), mtfSync: mtfSyncPref, updatedAt: Math.max(prefsUpdatedAt, readPrefsUpdatedAt()) };
+      prefsWrites = prefsWrites.catch(() => {}).then(() => CS.api('/api/drawing-prefs', { method: 'PUT', body: JSON.stringify(payload) }))
+        .catch(error => console.warn('Drawing preferences could not be saved', error));
+    }, 300);
+  }
+  async function syncPrefsFromServer() {
+    const request = ++prefsReadRequest;
+    try {
+      const server = await CS.api('/api/drawing-prefs');
+      if (request !== prefsReadRequest) return;
+      const localUpdatedAt = Math.max(prefsUpdatedAt, readPrefsUpdatedAt());
+      const serverUpdatedAt = Number(server.updatedAt) || 0;
+      if (serverUpdatedAt > localUpdatedAt) {
+        clearTimeout(prefsTimer);
+        localStorage.setItem(DEFAULTS_KEY, JSON.stringify(cleanDefaults(server.toolDefaults)));
+        localStorage.setItem(TEMPLATES_KEY, JSON.stringify(cleanTemplates(server.templates)));
+        writePrefsMeta(serverUpdatedAt);
+        mtfSyncPref = server.mtfSync;
+        if (typeof server.mtfSync === 'boolean' && server.mtfSync !== CS.getDrawingMtfSync?.()) {
+          await CS.setDrawingMtfSync(server.mtfSync, { fromPrefsSync: true });
+        }
+      } else if (localUpdatedAt > serverUpdatedAt) {
+        syncPrefsToServer();
+      } else if (!localUpdatedAt && (Object.keys(rdDef()).length || Object.keys(rdTpl()).length || mtfSyncPref === false)) {
+        // Timestamp legacy local preferences only when the server has no newer state.
+        bumpPrefs();
+      }
+    } catch (error) { console.warn('Drawing preferences could not be loaded', error); }
+  }
+  function updateMtfSyncPref(enabled) {
+    mtfSyncPref = Boolean(enabled);
+    bumpPrefs();
+  }
 
   /* ---- state ---- */
   let _dlg = null;
@@ -32,6 +100,7 @@
   let _snap = null;
   let _tab  = 'styles';
   let _prevFocus = null;
+  let _resetDefaultFor = null;
 
   /* ---- timestamp ↔ datetime-local ---- */
   function _tsToInput(ts) {
@@ -70,6 +139,7 @@
     const ov=chart.getOverlayById(overlayId);
     if (!ov) return;
     _ovId=overlayId;
+    _resetDefaultFor=null;
     _snap={ extendData:JSON.parse(JSON.stringify(ov.extendData||{})), styles:JSON.parse(JSON.stringify(ov.styles||{})) };
     _tab=initialTab;
     _prevFocus = document.activeElement;
@@ -110,6 +180,8 @@
     _prevFocus=null;
   }
   function _okClose() {
+    const cur = CS.getChart()?.getOverlayById(_ovId);
+    if (cur?.extendData && _resetDefaultFor !== cur.name) saveToolDefault(cur.name, cur.extendData);
     _dlg?.close(); _ovId=null; _snap=null;
     if(_prevFocus?.isConnected) try{_prevFocus.focus({preventScroll:true});}catch(_){}
     _prevFocus=null;
@@ -127,7 +199,10 @@
     titleSpan.textContent=ov.extendData?.title||D.TOOLS_META[ov.name]?.label||ov.name;
     const renameBtn=_btn('tv-ds-rename-btn','重命名'); renameBtn.innerHTML=window.ChartSiteIcons?.svg('edit',13)||D.iconSvg('editText',13)||'<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M11 2.5 13.5 5 5.5 13H3v-2.5z"/></svg>';
     renameBtn.onclick=()=>_inlineRename(ov,titleSpan,renameBtn);
+    renameBtn.setAttribute('aria-label','重命名');
+    for(const svg of renameBtn.querySelectorAll('svg')) svg.setAttribute('aria-hidden','true');
     const closeBtn=_btn('tv-ds-close','关闭'); closeBtn.textContent='×'; closeBtn.onclick=_cancelClose;
+    closeBtn.setAttribute('aria-label','关闭弹窗');
     hdr.append(titleSpan,renameBtn,closeBtn);
 
     /* Tabs */
@@ -135,16 +210,27 @@
       {id:'styles',label:'样式'},{id:'text',label:'文本',hide:HIDE_TEXT_TAB.has(ov.name)},
       {id:'coords',label:'坐标'},{id:'visibility',label:'可见范围'},
     ].filter(t=>!t.hide);
+    if(!tabs.some(t=>t.id===_tab)) _tab=tabs[0].id;
     const tabBar=_el('div','tv-ds-tabs');
+    tabBar.setAttribute('role','tablist');
+    tabBar.setAttribute('aria-label','绘图设置分类');
     const bodyEl=_el('div','tv-ds-body');
     for (const t of tabs) {
       const btn=_btn('tv-ds-tab'+(t.id===_tab?' active':''));
       btn.textContent=t.label; btn.dataset.tab=t.id;
+      btn.setAttribute('role','tab');
       btn.setAttribute('aria-selected',String(t.id===_tab));
+      btn.tabIndex=t.id===_tab?0:-1;
       btn.onclick=()=>{
         _tab=t.id;
-        for(const b of tabBar.querySelectorAll('.tv-ds-tab')){const on=b.dataset.tab===_tab;b.classList.toggle('active',on);b.setAttribute('aria-selected',String(on));}
+        for(const b of tabBar.querySelectorAll('.tv-ds-tab')){const on=b.dataset.tab===_tab;b.classList.toggle('active',on);b.setAttribute('aria-selected',String(on));b.tabIndex=on?0:-1;}
         _renderBody(ov,bodyEl);
+      };
+      btn.onkeydown=event=>{
+        const controls=[...tabBar.querySelectorAll('.tv-ds-tab')];
+        const i=controls.indexOf(btn);
+        const next={ArrowLeft:(i+controls.length-1)%controls.length,ArrowRight:(i+1)%controls.length,Home:0,End:controls.length-1}[event.key];
+        if(next!==undefined){event.preventDefault();controls[next].click();controls[next].focus();}
       };
       tabBar.append(btn);
     }
@@ -179,6 +265,7 @@
   function _live(extPatch) {
     const chart=CS.getChart(); if(!chart||!_ovId) return;
     const cur=chart.getOverlayById(_ovId); if(!cur) return;
+    _resetDefaultFor=null;
     CS.updateOverlay(_ovId,_stylePatch(cur,extPatch));
   }
   function _stylePatch(ov,extPatch) {
@@ -532,11 +619,12 @@
       const ab=_btn('tv-ds-tpl-apply'); ab.textContent=nm;
       ab.onclick=()=>{close();applyTemplate(_ovId,td);const up=chart?.getOverlayById(_ovId);if(up)_renderBody(up,bodyEl);};
       const db=_btn('tv-ds-tpl-del'); db.textContent='×'; db.title='删除此模板';
+      db.setAttribute('aria-label',`删除模板 ${nm}`);
       db.onclick=()=>{close();const d=rdTpl();if(d[ov.name])delete d[ov.name][nm];svTpl(d);};
       row.append(ab,db); menu.append(row);
     }
     menu.append(_sep());
-    item('恢复出厂默认',()=>{const d=rdDef();delete d[ov.name];svDef(d);},true);
+    item('恢复出厂默认',()=>resetToolDefault(ov.name),true);
     const rect=evt.currentTarget.getBoundingClientRect();
     menu.style.cssText=`position:fixed;left:${rect.left}px;bottom:${innerHeight-rect.top+4}px;z-index:${Number(getComputedStyle(document.documentElement).getPropertyValue('--z-palette').trim())||92}`;
     _dlg.append(menu);
@@ -622,13 +710,29 @@
   function applyTemplate(overlayId,tpl){
     const chart=CS.getChart(); if(!chart||!overlayId) return;
     const cur=chart.getOverlayById(overlayId); if(!cur) return;
+    _resetDefaultFor=null;
     CS.updateOverlay(overlayId,_stylePatch(cur,tpl));
   }
   function saveTemplate(toolName,tplName,extendData){
     const all=rdTpl(); if(!all[toolName])all[toolName]={};
-    all[toolName][tplName]={...extendData}; svTpl(all);
+    all[toolName][tplName]=sanitizeToolDefault(extendData); svTpl(all);
   }
-  function saveToolDefault(toolName,extendData){const d=rdDef();d[toolName]={...extendData};svDef(d);}
+  function saveToolDefault(toolName,extendData){const d=rdDef();d[toolName]=sanitizeToolDefault(extendData);svDef(d);_resetDefaultFor=null;}
+  function resetToolDefault(toolName){const d=rdDef();delete d[toolName];svDef(d);_resetDefaultFor=toolName;}
 
-  window.ChartSiteDrawingSettings={open,getToolDefault,listTemplates,applyTemplate,saveTemplate,saveToolDefault};
+  window.ChartSiteDrawingSettings={open,getToolDefault,listTemplates,applyTemplate,saveTemplate,saveToolDefault,sanitizeToolDefault,syncFromServer:syncPrefsFromServer,updateMtfSyncPref};
+  window.addEventListener('storage', event => {
+    if (event.key === DEFAULTS_KEY || event.key === TEMPLATES_KEY || event.key === PREFS_META_KEY || event.key === MTF_SYNC_KEY) {
+      prefsUpdatedAt = readPrefsUpdatedAt();
+      try {
+        const stored = JSON.parse(localStorage.getItem(MTF_SYNC_KEY) || 'null');
+        if (typeof stored === 'boolean') mtfSyncPref = stored;
+      } catch (_) {}
+      if (event.key === MTF_SYNC_KEY && mtfSyncPref !== CS.getDrawingMtfSync?.()) {
+        CS.setDrawingMtfSync(mtfSyncPref, { fromPrefsSync: true });
+      }
+      syncPrefsFromServer();
+    }
+  });
+  syncPrefsFromServer();
 })();

@@ -30,6 +30,7 @@
   if(view.sort&&['symbol','price','change','changePct'].includes(view.sort.key)&&[-1,0,1].includes(view.sort.dir))sort={...view.sort};
   let presetIndex=null, presetIndexRequest, presetIndexBusy=false, presetError='', scrollTimer, quoteSortScrollUntil=0;
   let presetMutationBusy = false, presetNoticeTimer, presetNoticeText = '';
+  let inlinePresetRename = null, lastPresetClick = null;
   const groupCache=new Map(), groupRequests=new Map(), catalog=new Map();
   const state = () => C.getState();
   const currentSymbol = () => C.getActiveSymbol?.() ?? state().symbol;
@@ -213,17 +214,105 @@
   function presetControls() {
     if(!presetIndex)return `<div class="wl-preset-status" role="status">${presetError?`${esc(presetError)} <button data-action="presetRetry">重试</button>`:'正在加载常见分组…'}</div>`;
     const group=presetGroup(), groups=presetIndex.groups.filter(group=>group.categoryId===view.categoryId);
-    const labels={cn_hk:'中国/港股',apac:'亚太',europe:'欧洲',us_index:'美股指数',us_etf:'美股10大ETF',us_sector_etf:'美股11大行业ETF'};
-    return `<div class="wl-preset-categories" aria-label="分组类别">${presetIndex.categories.map(category=>`<button data-category="${esc(category.id)}" class="${category.id===view.categoryId?'active':''}" aria-pressed="${category.id===view.categoryId}">${esc(labels[category.id]||category.label)}</button>`).join('')}</div>
-      <div class="wl-preset-groups" aria-label="常见分组">${groups.map(entry=>`<button data-group="${esc(entry.id)}" class="${entry.id===view.groupId?'active':''}" aria-pressed="${entry.id===view.groupId}">${esc(entry.shortName||entry.name)} <small>${entry.count}</small></button>`).join('')}</div>
+    return `<div class="wl-preset-categories" aria-label="分组类别">${presetIndex.categories.map(category=>`<button data-category="${esc(category.id)}" title="双击可重命名分类" class="${category.id===view.categoryId?'active':''}" aria-pressed="${category.id===view.categoryId}">${esc(presetCategoryLabel(category))}</button>`).join('')}</div>
+      <div class="wl-preset-groups" aria-label="常见分组">${groups.map(entry=>`<button data-group="${esc(entry.id)}" title="双击可重命名分组" class="${entry.id===view.groupId?'active':''}" aria-pressed="${entry.id===view.groupId}">${esc(entry.shortName||entry.name)} <small>${entry.count}</small></button>`).join('')}</div>
       <div class="wl-preset-manage"><button data-action="newPresetGroup">+ 新建分组</button>${presetIndex.hasCustomChanges?'<button data-action="resetPresetGroups">恢复默认</button>':''}</div>
-      ${group?`<div class="wl-preset-heading"><strong>${esc(group.name)}</strong><small>${group.count||0} 个品种</small>
+      ${group?`<div class="wl-preset-heading"><strong data-preset-heading="${esc(group.id)}" tabindex="0" title="双击可重命名分组">${esc(group.name)}</strong><small>${group.count||0} 个品种</small>
         <div class="wl-preset-heading-actions">
           ${group.benchmarkSymbol?`<button data-action="benchmark" title="${esc(group.benchmarkSymbol)}">查看${isETF()?'ETF':'指数'}</button>`:''}
           ${group.canEdit?'<button data-action="addPresetItem" title="向当前分组添加 ETF 或个股">+ 品种/ETF</button><button data-action="editPresetGroup" title="重命名、编辑分组及成分股">编辑</button>':''}
           ${group.canDelete?'<button class="danger" data-action="deletePresetGroup" title="删除当前分组">删除</button>':''}
         </div></div>`:''}
       <div class="wl-preset-search"><label for="wlPresetSearch">组内搜索</label><input id="wlPresetSearch" type="search" aria-label="搜索分组内品种" placeholder="代码 / 中文 / English" value="${esc(view.search)}"><button data-action="clearPresetSearch" aria-label="清空分组搜索">${svg('close')}</button></div>`;
+  }
+  function presetCategoryLabel(category) {
+    const labels={cn_hk:'中国/港股',apac:'亚太',europe:'欧洲',us_index:'美股指数',us_etf:'美股10大ETF',us_sector_etf:'美股11大行业ETF'};
+    return category.isModified ? category.label : (labels[category.id] || category.label);
+  }
+
+  function presetRenameTarget(node) {
+    const host = node.closest('[data-preset-heading],.wl-preset-groups [data-group],.wl-preset-categories [data-category]');
+    if (!host) return null;
+    const type = host.dataset.presetHeading ? 'heading' : host.dataset.group ? 'group' : 'category';
+    return { type, id: host.dataset.presetHeading || host.dataset.group || host.dataset.category, host };
+  }
+
+  function findPresetRenameHost(type, id) {
+    const key = type === 'heading' ? 'presetHeading' : type;
+    return [...panel.querySelectorAll(type === 'heading' ? '[data-preset-heading]' : '[data-' + type + ']')]
+      .find(node => node.dataset[key] === id);
+  }
+
+  function restorePresetRenameFocus(type, id) {
+    findPresetRenameHost(type, id)?.focus({ preventScroll: true });
+  }
+
+  function beginPresetRename(target) {
+    if (!target || presetMutationBusy) return;
+    if (inlinePresetRename) { inlinePresetRename.input.focus(); return; }
+    const { type, id } = target;
+    const item = (type === 'category' ? presetIndex?.categories : presetIndex?.groups)?.find(entry => entry.id === id);
+    const host = findPresetRenameHost(type, id);
+    if (!item || !host) return;
+    const original = type === 'category' ? presetCategoryLabel(item) : type === 'heading' ? item.name : item.shortName || item.name;
+    const input = document.createElement('input');
+    input.type = 'text';
+    input.className = 'wl-preset-inline-rename' + (type === 'heading' ? ' wl-preset-inline-rename-title' : '');
+    input.value = original;
+    input.setAttribute('aria-label', type === 'category' ? '重命名分类' : '重命名分组');
+    const editor = { type, id, input, host, committed: false };
+    inlinePresetRename = editor;
+    lastPresetClick = null;
+    const cancel = () => {
+      if (editor.committed) return;
+      editor.committed = true;
+      inlinePresetRename = null;
+      input.replaceWith(editor.host);
+      restorePresetRenameFocus(type, id);
+    };
+    const save = async () => {
+      if (editor.committed) return;
+      const next = input.value.trim();
+      if (!next || next === original) { cancel(); return; }
+      if (presetMutationBusy) { cancel(); return; }
+      editor.committed = true;
+      presetMutationBusy = true;
+      input.disabled = true;
+      const syncNames = !item.shortName || item.shortName === item.name;
+      const body = type === 'category' ? { label: next } : type === 'heading'
+        ? { name: next, ...(syncNames ? { shortName: next } : {}) }
+        : { shortName: next, ...(syncNames ? { name: next } : {}) };
+      try {
+        await presetWrite(type === 'category' ? PRESET_API + '/categories/' + encodeURIComponent(id) : presetPath(id), 'PUT', body);
+        inlinePresetRename = null;
+        try {
+          await invalidatePresetCache(type === 'category' ? null : id);
+          presetNotice('已重命名为「' + next + '」');
+        } catch (error) {
+          presetError = '常见分组刷新失败';
+          render();
+          presetNotice('已重命名为「' + next + '」，列表刷新失败，请重试');
+        }
+      } catch (error) {
+        inlinePresetRename = null;
+        input.replaceWith(editor.host);
+        presetNotice('重命名失败：' + error.message);
+      } finally {
+        presetMutationBusy = false;
+        restorePresetRenameFocus(type, id);
+      }
+    };
+    input.addEventListener('keydown', event => {
+      if (event.key !== 'Enter' && event.key !== 'Escape') return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (event.isComposing) return;
+      if (event.key === 'Escape') cancel(); else save();
+    });
+    input.addEventListener('blur', () => { if (input.isConnected) save(); });
+    host.replaceWith(input);
+    input.focus();
+    input.select();
   }
   function presetRows() {
     if(presetError)return `<div class="wl-preset-status" role="status">${esc(presetError)} <button data-action="presetGroupRetry">重试</button></div>`;
@@ -258,6 +347,8 @@
     const detailScroll = previousDetail?.scrollTop || 0;
     const etfScroll = previousDetail?.querySelector('.wl-etf-list')?.scrollTop || 0;
     const focus=document.activeElement, detailFocused = previousDetail?.contains(focus), focusKey=panel.contains(focus)?['mode','category','group','sort','action'].find(key=>focus.dataset[key]):null, focusValue=focusKey?focus.dataset[focusKey]:'';
+    const renameFocused = inlinePresetRename?.input === focus;
+    const renameSelection = renameFocused ? [focus.selectionStart, focus.selectionEnd] : null;
     if(!keepPopup) closePopup();
     panel.innerHTML=`<div class="wl-list-area"><div class="wl-toolbar"><button class="wl-list-picker" data-action="lists" title="切换观察清单" aria-expanded="false"><span>${esc(list.name)}</span>${svg('down')}</button><button class="wl-icon" data-action="add" title="添加品种" aria-label="添加品种">${svg('plus')}</button><button class="wl-icon" data-action="group" title="添加分组" aria-label="添加分组">${svg('group')}</button><button class="wl-icon" data-action="menu" title="清单菜单" aria-label="清单菜单">${svg('more')}</button></div>
       <div class="wl-mode-tabs" role="tablist" aria-label="清单视图"><button role="tab" data-mode="self" aria-selected="${view.mode==='self'}" class="${view.mode==='self'?'active':''}">自选清单</button><button role="tab" data-mode="preset" aria-selected="${view.mode==='preset'}" class="${view.mode==='preset'?'active':''}">常见分组</button></div>
@@ -285,8 +376,23 @@
       detailEl._scrollWired = true;
       detailEl.addEventListener('scroll', function() { updateDetailScrollClasses(detailEl); }, { passive: true });
     }
-    if (detailFocused && focus.isConnected) focus.focus({preventScroll:true});
-    else if(focusKey)Array.from(panel.querySelectorAll('[data-'+focusKey+']')).find(el=>el.dataset[focusKey]===focusValue)?.focus({preventScroll:true});
+    // A group detail request may finish while its new name is being entered.
+    // Move the same editor into the refreshed controls so draft text and handlers survive.
+    if (inlinePresetRename) {
+      const editor = inlinePresetRename, host = findPresetRenameHost(editor.type, editor.id);
+      if (host && view.mode === 'preset') {
+        editor.host = host;
+        host.replaceWith(editor.input);
+        if (renameFocused && !editor.input.disabled) {
+          editor.input.focus({preventScroll:true});
+          editor.input.setSelectionRange(...renameSelection);
+        }
+      } else inlinePresetRename = null;
+    }
+    if (!(renameFocused && inlinePresetRename)) {
+      if (detailFocused && focus.isConnected) focus.focus({preventScroll:true});
+      else if(focusKey)Array.from(panel.querySelectorAll('[data-'+focusKey+']')).find(el=>el.dataset[focusKey]===focusValue)?.focus({preventScroll:true});
+    }
     scheduleQuotes();
   }
   function renderDetail() {
@@ -1240,10 +1346,21 @@
   }
 
   function handleClick(ev) {
+    if (ev.target.closest('.wl-preset-inline-rename')) return;
     const button=ev.target.closest('button'), rowEl=ev.target.closest('.wl-row'), sectionId=ev.target.closest('[data-section]')?.dataset.section;
     if(button?.dataset.mode) {view.mode=button.dataset.mode;saveView();render();if(view.mode==='preset')loadPresetIndex();else refreshQuotes(false);return;}
-    if(button?.dataset.category) {view.categoryId=button.dataset.category;selectPresetGroup(presetIndex?.groups.find(group=>group.categoryId===view.categoryId)?.id||'');return;}
-    if(button?.dataset.group) {selectPresetGroup(button.dataset.group);return;}
+    if(button?.dataset.category || button?.dataset.group) {
+      const type = button.dataset.group ? 'group' : 'category', id = button.dataset[type], at = performance.now();
+      const rapid = ev.detail > 0 && lastPresetClick?.type === type && lastPresetClick.id === id
+        && lastPresetClick.btn === ev.button && at - lastPresetClick.at <= 450;
+      lastPresetClick = ev.detail > 0 ? { type, id, at, btn: ev.button } : null;
+      if (rapid) { ev.preventDefault(); beginPresetRename({ type, id }); return; }
+      if (type === 'category') {
+        if (view.categoryId === id) return;
+        view.categoryId=id;selectPresetGroup(presetIndex?.groups.find(group=>group.categoryId===id)?.id||'');
+      } else if (view.groupId !== id || !groupCache.has(id) || presetError) selectPresetGroup(id);
+      return;
+    }
     if(button?.dataset.sort) {const key=button.dataset.sort;sort=sort.key===key?{key,dir:sort.dir===1?-1:sort.dir===-1?0:1}:{key,dir:1};view.sort=sort;saveView();render();if(view.mode==='preset')scheduleQuotes();return;}
     const action=button?.dataset.action, list=active(), section=list?.sections.find(section=>section.id===sectionId);
     if(action==='retry'){load();return;}
@@ -1370,6 +1487,16 @@
     C.getWatchlistSymbols=symbols;
     panel.classList.add('wl-panel');panel.innerHTML='<div class="wl-load-error">正在加载观察清单</div>';
     panel.addEventListener('click',handleClick);
+    panel.addEventListener('dblclick', event => {
+      if (event.target.closest('.wl-preset-inline-rename')) return;
+      const target = presetRenameTarget(event.target);
+      if (target) { event.preventDefault(); beginPresetRename(target); }
+    });
+    panel.addEventListener('keydown', event => {
+      if (event.key !== 'F2' || event.target.closest('.wl-preset-inline-rename')) return;
+      const target = presetRenameTarget(event.target);
+      if (target) { event.preventDefault(); event.stopPropagation(); beginPresetRename(target); }
+    });
     panel.addEventListener('wheel', onPanelWheel, { passive: false });
     panel.addEventListener('scroll',ev=>{if(ev.target.matches('.wl-scroll')&&performance.now()>=quoteSortScrollUntil)scheduleQuotes();},true);
     panel.addEventListener('input',ev=>{
