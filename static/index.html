@@ -1,6 +1,6 @@
 <!DOCTYPE html>
-<html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>图表 · 观察清单</title><link rel="stylesheet" href="/static/style.css?v=35"></head>
+<html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>图表 · 观察清单</title><link rel="stylesheet" href="/static/style.css?v=36"></head>
 <body class="tv-workspace">
 <header id="topToolbar" class="tv-topbar" aria-label="图表工具栏">
  <button id="symbolTrigger" class="tv-top-button symbol-trigger" title="搜索品种" aria-label="切换或搜索品种"><span id="symbolShort">XAUUSD</span><span data-icon="search" aria-hidden="true"></span></button>
@@ -25,6 +25,7 @@
  <div class="spacer"></div><span id="status" class="status" role="status" aria-live="polite">加载中</span>
  <span id="wsStatusBadge" role="status"><span id="wsStatusDot" class="ws-dot" aria-hidden="true"></span><span id="wsStatusText">离线</span></span>
  <a class="global-link" href="/global">全球图表<span data-icon="external" aria-hidden="true"></span></a>
+ <button id="mobileDrawToggle" class="tv-top-button icon-button mobile-only" title="显示 / 隐藏画线工具" aria-label="显示或隐藏画线工具" aria-expanded="false" data-icon="segment"></button>
  <button id="watchlistToggle" class="tv-top-button icon-button" title="折叠 / 展开观察清单" aria-label="折叠 / 展开观察清单" aria-expanded="true" data-icon="sidebar"></button>
 </header>
 <div id="workspaceGrid">
@@ -47,6 +48,7 @@
  </section>
  <aside id="watchlistPanel" aria-label="观察清单"></aside>
 </div>
+<div id="mobileDrawerBackdrop" class="mobile-drawer-backdrop" hidden></div>
 <div hidden><select id="market"></select><input id="symbolSearch"><select id="symbol"></select></div>
 <div id="candleStyleMenu" class="workspace-popover" hidden></div>
 <div id="indicatorMenu" class="workspace-popover" role="region" aria-label="图表指标" hidden></div>
@@ -107,11 +109,11 @@
 
 <script src="/static/klinecharts.min.js"></script>
 <script src="/static/icons.js?v=5"></script>
-<script src="/static/app.js?v=25"></script>
+<script src="/static/app.js?v=26"></script>
 <script src="/static/indicators.js?v=4"></script>
 <script src="/static/price_axis_menu.js?v=8"></script>
 <script src="/static/search_compare.js?v=8"></script>
-<script src="/static/watchlist.js?v=18"></script>
+<script src="/static/watchlist.js?v=19"></script>
 <script src="/static/drawings_overlays.js?v=8"></script>
 <script src="/static/drawing_settings_modal.js?v=7"></script>
 <script src="/static/drawing_toolbar.js?v=12"></script>

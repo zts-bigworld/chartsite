@@ -1347,6 +1347,33 @@
     }
   }
 
+  const mobileMedia = window.matchMedia ? window.matchMedia('(max-width: 760px)') : null;
+  function isMobileViewport() {
+    return Boolean(mobileMedia ? mobileMedia.matches : window.innerWidth <= 760);
+  }
+  function setMobileDrawOpen(open) {
+    const next = Boolean(open) && isMobileViewport();
+    document.body.classList.toggle('mobile-draw-open', next);
+    $('mobileDrawToggle')?.setAttribute('aria-expanded', String(next));
+    if (next) setWatchlistCollapsed(true, { persist: false });
+    requestAnimationFrame(() => state.chart?.resize());
+  }
+  function setWatchlistCollapsed(collapsed, opts = {}) {
+    const off = Boolean(collapsed);
+    document.body.classList.toggle('watchlist-collapsed', off);
+    $('watchlistToggle')?.setAttribute('aria-expanded', String(!off));
+    const backdrop = $('mobileDrawerBackdrop');
+    if (backdrop) backdrop.hidden = !isMobileViewport() || off;
+    if (!off && isMobileViewport()) {
+      document.body.classList.remove('mobile-draw-open');
+      $('mobileDrawToggle')?.setAttribute('aria-expanded', 'false');
+    }
+    if (opts.persist !== false && !isMobileViewport()) {
+      storeSetting('chartsite.watchlistCollapsed.v1', off);
+    }
+    requestAnimationFrame(() => state.chart?.resize());
+  }
+
   function setStatus(text, isErr) {
     const el = $('status');
     el.textContent = text;
@@ -1617,12 +1644,22 @@
       if (state.ready && !$('chart').matches(':hover')) updateChartHeader();
     });
     $('chart').addEventListener('mouseleave', () => updateChartHeader());
-    const collapsed = readStored('chartsite.watchlistCollapsed.v1',false);
-    document.body.classList.toggle('watchlist-collapsed',collapsed); $('watchlistToggle').setAttribute('aria-expanded', String(!collapsed));
-    $('watchlistToggle').onclick = () => {
-      const off = document.body.classList.toggle('watchlist-collapsed');
-      storeSetting('chartsite.watchlistCollapsed.v1',off); $('watchlistToggle').setAttribute('aria-expanded',String(!off));
-    };
+    const initialCollapsed = isMobileViewport() ? true : readStored('chartsite.watchlistCollapsed.v1',false);
+    setWatchlistCollapsed(initialCollapsed, { persist: false });
+    setMobileDrawOpen(false);
+    $('watchlistToggle').onclick = () => setWatchlistCollapsed(!document.body.classList.contains('watchlist-collapsed'));
+    if ($('mobileDrawToggle')) $('mobileDrawToggle').onclick = () => setMobileDrawOpen(!document.body.classList.contains('mobile-draw-open'));
+    if ($('mobileDrawerBackdrop')) $('mobileDrawerBackdrop').onclick = () => setWatchlistCollapsed(true, { persist: false });
+    mobileMedia?.addEventListener?.('change', (ev) => {
+      setMobileDrawOpen(false);
+      setWatchlistCollapsed(ev.matches ? true : readStored('chartsite.watchlistCollapsed.v1',false), { persist: false });
+    });
+    document.addEventListener('keydown', (ev) => {
+      if (ev.key !== 'Escape' || ev.defaultPrevented || !isMobileViewport()) return;
+      if (document.querySelector('dialog[open]') || !$('symbolSearchBackdrop')?.hidden || !$('intervalPopover')?.hidden) return;
+      if (!document.body.classList.contains('watchlist-collapsed')) setWatchlistCollapsed(true, { persist: false });
+      else if (document.body.classList.contains('mobile-draw-open')) setMobileDrawOpen(false);
+    });
     new ResizeObserver(() => state.chart?.resize()).observe($('chartStage'));
     // Legend collapse (C1)
     applyLegendCollapse();
@@ -1936,6 +1973,7 @@
       scheduleSave();
       emitEvent('overlayChanged', {});
     },
+    isMobileViewport, setWatchlistCollapsed, setMobileDrawOpen,
     chooseSymbol, registerSymbol, registerSymbolsBatch, ensureSymbols,
     focusModal, updateBottomStamp, updateChartLayout: () => { if (state.chart) updateWatermark(state.chart); },
     getMarketLabel: m => MARKETS[m] || m,

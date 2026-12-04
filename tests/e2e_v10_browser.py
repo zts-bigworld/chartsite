@@ -982,6 +982,60 @@ def test_search_modal_and_london_spot(b):
     print('TEST_SEARCH_MODAL_LONDON_SPOT_PASSED', flush=True)
 
 
+def test_mobile_responsive(b):
+    b.resize(390, 844)
+    b.call("Page.navigate", {"url": b.base + "/"})
+    b.wait(READY, 65)
+    try:
+        b.check("""(() => {
+          const panel = document.getElementById('watchlistPanel').getBoundingClientRect();
+          const left = document.getElementById('leftDrawingBar').getBoundingClientRect();
+          const ws = document.getElementById('chartWorkspace').getBoundingClientRect();
+          const wt = document.getElementById('watchlistToggle').getBoundingClientRect();
+          const dt = document.getElementById('mobileDrawToggle').getBoundingClientRect();
+          const bar = document.getElementById('topToolbar');
+          return document.body.classList.contains('watchlist-collapsed') &&
+            panel.width === 0 && left.width === 0 && ws.width >= 385 &&
+            wt.width >= 28 && wt.right <= 390 && dt.width >= 28 && dt.right <= 390 &&
+            bar.scrollWidth <= 394;
+        })()""", "Mobile initial collapsed layout or topbar bounds failed")
+        b.screenshot("v10_mobile_chart.png")
+
+        b.click("#watchlistToggle")
+        b.wait("!document.body.classList.contains('watchlist-collapsed') && document.getElementById('watchlistPanel').getBoundingClientRect().width >= 260")
+        b.check("""(() => {
+          const close = document.querySelector('.wl-mobile-close')?.getBoundingClientRect();
+          const backdrop = document.getElementById('mobileDrawerBackdrop');
+          const chg = document.querySelector('.wl-col-change')?.getBoundingClientRect();
+          return close && close.width >= 24 && backdrop && !backdrop.hidden && (!chg || chg.width === 0);
+        })()""", "Mobile watchlist drawer controls or 3-column layout failed")
+        b.screenshot("v10_mobile_watchlist.png")
+
+        b.click(".wl-mobile-close")
+        b.wait("document.body.classList.contains('watchlist-collapsed')")
+
+        b.click("#watchlistToggle")
+        b.wait("!document.body.classList.contains('watchlist-collapsed')")
+        b.click_at(15, 220)
+        b.wait("document.body.classList.contains('watchlist-collapsed')")
+
+        b.click("#watchlistToggle")
+        b.wait("!document.body.classList.contains('watchlist-collapsed')")
+        target_sel = ".wl-row[data-symbol='CMDTY:XAGUSD']" if b.js("ChartSite.getState().symbol !== 'CMDTY:XAGUSD'") else ".wl-row[data-symbol='CMDTY:XAUUSD']"
+        b.click(target_sel)
+        b.wait("document.body.classList.contains('watchlist-collapsed') && (" + READY + ")", 65)
+
+        b.click("#mobileDrawToggle")
+        b.wait("document.body.classList.contains('mobile-draw-open') && document.getElementById('leftDrawingBar').getBoundingClientRect().width >= 44")
+        b.click("#mobileDrawToggle")
+        b.wait("!document.body.classList.contains('mobile-draw-open') && document.getElementById('leftDrawingBar').getBoundingClientRect().width === 0")
+    finally:
+        b.resize(1440, 900)
+        b.call("Page.navigate", {"url": b.base + "/"})
+        b.wait(READY, 65)
+    print("TEST_MOBILE_RESPONSIVE_PASSED", flush=True)
+
+
 def test_global(b):
     b.call("Page.navigate", {"url": b.base + "/global"})
     b.wait("document.readyState === 'complete' && window.__v10WidgetConfigs?.length > 0", 65)
@@ -1034,7 +1088,7 @@ def run(b):
     b.call("Page.navigate", {"url": b.base + "/"})
     b.wait(READY, 65)
     test_write_gate(b)
-    for test in (test_right_panel, test_subpanes, test_yaxis_wheel, test_zen, test_intervals, test_fib_and_path, test_mtf_drawing_sync_and_layout, test_preset_group_dblclick_rename, test_drawing_prefs_persistence, test_better_interface_a11y, test_search_modal_and_london_spot, test_global):
+    for test in (test_right_panel, test_subpanes, test_yaxis_wheel, test_zen, test_intervals, test_fib_and_path, test_mtf_drawing_sync_and_layout, test_preset_group_dblclick_rename, test_drawing_prefs_persistence, test_better_interface_a11y, test_search_modal_and_london_spot, test_mobile_responsive, test_global):
         test(b)
     b.settle(1)
     print("V10_ALL_ERRORS:", json.dumps(b.errors, ensure_ascii=False), flush=True)

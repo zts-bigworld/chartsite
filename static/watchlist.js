@@ -341,7 +341,7 @@
     return `<div class="wl-row${preset?' wl-preset-row':''}${selected?' wl-selected':''}" draggable="${!preset}" tabindex="0" role="button" aria-label="查看 ${esc(meta.name)}" aria-current="${selected}" data-symbol="${esc(item.symbol)}" data-section="${esc(section.id)}">
       ${preset?`<button class="wl-add" data-action="addPreset" title="加入当前自选清单" aria-label="加入 ${esc(code(meta))} 到当前自选清单">${svg('plus')}</button>${presetGroup()?.canEdit?`<button class="wl-preset-remove" data-action="removePresetItem" title="从当前分组移除" aria-label="从当前分组移除 ${esc(code(meta))}">×</button>`:''}`:`<button class="wl-flag ${item.flag?'wl-flag-'+item.flag:''}" data-action="flag" title="切换彩旗；右键筛选" aria-label="切换彩旗">${svg('flag')}</button>`}
       <span class="wl-symbol" title="${esc(meta.name)}">${badge(meta)}<span><span class="wl-code">${esc(code(meta))}</span>${preset&&isETF()&&item.weight!=null?`<small class="wl-weight">${esc(item.weight)}</small>`:''}</span></span>
-      <span class="wl-value">${num(q.price,digits)}</span><span class="wl-value ${tone(q.change)}">${signed(q.change,false,digits)}</span><span class="wl-value ${tone(q.changePct)}">${signed(q.changePct,true)}</span>
+      <span class="wl-value">${num(q.price,digits)}</span><span class="wl-value wl-col-change ${tone(q.change)}">${signed(q.change,false,digits)}</span><span class="wl-value ${tone(q.changePct)}">${signed(q.changePct,true)}</span>
       ${preset?'':`<button class="wl-remove" data-action="remove" title="移除品种" aria-label="移除 ${esc(code(meta))}">${svg('close')}</button>`}</div>`;
   }
   function render(keepPopup=false) {
@@ -354,12 +354,12 @@
     const renameFocused = inlinePresetRename?.input === focus;
     const renameSelection = renameFocused ? [focus.selectionStart, focus.selectionEnd] : null;
     if(!keepPopup) closePopup();
-    panel.innerHTML=`<div class="wl-list-area"><div class="wl-toolbar"><button class="wl-list-picker" data-action="lists" title="切换观察清单" aria-expanded="false"><span>${esc(list.name)}</span>${svg('down')}</button><button class="wl-icon" data-action="add" title="添加品种" aria-label="添加品种">${svg('plus')}</button><button class="wl-icon" data-action="group" title="添加分组" aria-label="添加分组">${svg('group')}</button><button class="wl-icon" data-action="menu" title="清单菜单" aria-label="清单菜单">${svg('more')}</button></div>
+    panel.innerHTML=`<div class="wl-list-area"><div class="wl-toolbar"><button class="wl-list-picker" data-action="lists" title="切换观察清单" aria-expanded="false"><span>${esc(list.name)}</span>${svg('down')}</button><button class="wl-icon" data-action="add" title="添加品种" aria-label="添加品种">${svg('plus')}</button><button class="wl-icon" data-action="group" title="添加分组" aria-label="添加分组">${svg('group')}</button><button class="wl-icon" data-action="menu" title="清单菜单" aria-label="清单菜单">${svg('more')}</button><button class="wl-icon wl-mobile-close" data-action="closeDrawer" title="关闭观察清单" aria-label="关闭观察清单">${svg('close')}</button></div>
       <div class="wl-mode-tabs" role="tablist" aria-label="清单视图"><button role="tab" data-mode="self" aria-selected="${view.mode==='self'}" class="${view.mode==='self'?'active':''}">自选清单</button><button role="tab" data-mode="preset" aria-selected="${view.mode==='preset'}" class="${view.mode==='preset'?'active':''}">常见分组</button></div>
       ${view.mode==='preset'?presetControls():''}
       <div class="wl-notice" role="status" ${presetNoticeText?'':'hidden'}>${esc(presetNoticeText)}</div>
       ${filter&&view.mode==='self'?`<button class="wl-filter-active" data-action="filter">彩旗筛选：${esc({red:'红色',orange:'橙色',green:'绿色',blue:'蓝色',purple:'紫色',none:'无彩旗'}[filter])}<span>清除</span></button>`:''}
-      <div class="wl-columns">${[['symbol','商品'],['price','最新价'],['change','涨跌'],['changePct','涨跌%']].map(([key,label])=>`<button data-sort="${key}" aria-label="${label}：${sort.key===key&&sort.dir?(sort.dir===1?'升序':'降序'):'默认顺序'}，点击切换排序">${label}${sort.key===key&&sort.dir?svg(sort.dir===1?'up':'down'):''}</button>`).join('')}</div>
+      <div class="wl-columns">${[['symbol','商品'],['price','最新价'],['change','涨跌'],['changePct','涨跌%']].map(([key,label])=>`<button class="${key==='change'?'wl-col-change':''}" data-sort="${key}" aria-label="${label}：${sort.key===key&&sort.dir?(sort.dir===1?'升序':'降序'):'默认顺序'}，点击切换排序">${label}${sort.key===key&&sort.dir?svg(sort.dir===1?'up':'down'):''}</button>`).join('')}</div>
       <div class="wl-scroll">${list.sections.map(section=>`<section class="wl-section" data-section="${esc(section.id)}"><div class="wl-section-head"><button class="wl-section-toggle" data-action="collapse" aria-expanded="${!section.collapsed}">${svg(section.collapsed?'right':'down')}<span>${esc(section.name)}</span><small>${section.items.length}</small></button><button class="wl-section-more" data-action="sectionMenu" title="分组菜单" aria-label="${esc(section.name)}分组菜单">${svg('more')}</button></div>${section.collapsed?'':visibleItems(section).map(item=>row(item,section)).join('')}${!section.collapsed&&!section.items.length?'<div class="wl-empty-group">拖入品种或点击上方添加</div>':''}</section>`).join('')}${!list.sections.length?'<div class="wl-empty">清单还没有分组<button data-action="group">添加分组</button></div>':''}</div>
       </div><div class="wl-detail-resizer" role="separator" aria-orientation="horizontal" tabindex="0" title="上下拖动调整详情面板高度"><div class="wl-detail-resizer-bar"><div class="wl-detail-resizer-handle"></div></div><button class="wl-detail-resizer-toggle" type="button" title="折叠/展开详情" aria-label="折叠/展开详情面板">${window.ChartSiteIcons ? window.ChartSiteIcons.svg(detailHeight <= 52 ? 'chevronUp' : 'chevronDown', 13) : (detailHeight <= 52 ? '↑' : '↓')}</button></div>
       <div class="wl-detail${detailHeight <= 52 ? ' wl-detail-compact' : ''}" style="height:${detailHeight}px"></div>`;
@@ -790,7 +790,7 @@
       const cells=rowEl.querySelectorAll('.wl-value');
       if(cells.length!==3)continue;
       cells[0].textContent=num(q.price,digits);cells[1].textContent=signed(q.change,false,digits);cells[2].textContent=signed(q.changePct,true);
-      cells[1].className='wl-value '+tone(q.change);cells[2].className='wl-value '+tone(q.changePct);
+      cells[1].className='wl-value wl-col-change '+tone(q.change);cells[2].className='wl-value '+tone(q.changePct);
     }
     if(sort.dir&&sort.key!=='symbol')reorderQuoteRows();
     renderDetail();
@@ -1384,7 +1384,8 @@
         return { group, refresh: id, message: '已从分组移除 ' + code(catalogItem(symbol)) };
       });
     }
-    else if(action==='benchmark'&&presetGroup()?.benchmarkSymbol)C.chooseSymbol(presetGroup().benchmarkSymbol);
+    else if(action==='closeDrawer')C.setWatchlistCollapsed?.(true,{persist:false});
+    else if(action==='benchmark'&&presetGroup()?.benchmarkSymbol){C.chooseSymbol(presetGroup().benchmarkSymbol);if(C.isMobileViewport?.())C.setWatchlistCollapsed?.(true,{persist:false});}
     else if(action==='clearPresetSearch'){view.search='';saveView();render();panel.querySelector('.wl-preset-search input')?.focus();}
     else if(action==='flag') {const item=section.items.find(item=>item.symbol===rowEl.dataset.symbol),next=FLAGS[(FLAGS.indexOf(item.flag||'')+1)%FLAGS.length];if(next)item.flag=next;else delete item.flag;changed(false);}
     else if(action==='remove'){section.items=section.items.filter(item=>item.symbol!==rowEl.dataset.symbol);changed(false);}
@@ -1416,11 +1417,11 @@
     else if(action==='lists')openLists(button,list);
     else if(action==='menu')menu(button,[{label:'添加分组',run:newGroup},{label:'重命名清单',run(){editName('重命名清单',list.name,name=>{list.name=name;changed(false);});}},{label:'彩旗筛选',run(){flagMenu(button);}},{label:'重置为默认清单',run(){if(confirm('重置全部清单？自定义清单和分组将被移除。')){model=defaults();protectedIds=new Set(model.lists.map(list=>list.id));filter='';sort={key:'',dir:0};changed();}}},{label:'删除此清单',disabled:protectedIds.has(list.id),run(){if(confirm('删除此观察清单？')){model.lists=model.lists.filter(entry=>entry.id!==list.id);model.activeListId=model.lists[0].id;changed();}}}]);
     else if(action==='sectionMenu')menu(button,[{label:'添加品种',run(){addSymbol(section.id);}},{label:'重命名分组',run(){editName('重命名分组',section.name,name=>{section.name=name;changed(false);});}},{label:'删除分组',run(){if(confirm('删除分组及其中的品种？')){list.sections=list.sections.filter(entry=>entry.id!==section.id);changed();}}}]);
-    else if(!button&&rowEl)C.chooseSymbol(rowEl.dataset.symbol);
+    else if(!button&&rowEl){C.chooseSymbol(rowEl.dataset.symbol);if(C.isMobileViewport?.())C.setWatchlistCollapsed?.(true,{persist:false});}
     // Profile: chart mode tab click
     if(button?.dataset.chartMode){profileChartMode=button.dataset.chartMode;profileHoverIdx=null;const sym=currentSymbol();const pd=panel.querySelector('.wl-detail-profile');if(pd&&pd.dataset.symbol===sym){pd.innerHTML=profileHtml(sym);}return;}
     // Profile: ETF holding click
-    if(button?.dataset.etfSymbol){const sym=button.dataset.etfSymbol;if(sym){const item=catalogItem(sym);C.registerSymbolsBatch([{symbol:sym,code:item.code||sym,name:item.name||sym,market:item.market}]);C.chooseSymbol(sym);}return;}
+    if(button?.dataset.etfSymbol){const sym=button.dataset.etfSymbol;if(sym){const item=catalogItem(sym);C.registerSymbolsBatch([{symbol:sym,code:item.code||sym,name:item.name||sym,market:item.market}]);C.chooseSymbol(sym);if(C.isMobileViewport?.())C.setWatchlistCollapsed?.(true,{persist:false});}return;}
   }
   function newGroup() {editName('添加分组','新分组',name=>{active().sections.push({id:uid(),name,items:[]});changed(false);});}
   function flagMenu(anchor) {menu(anchor,[{label:'全部彩旗',run(){filter='';render();}},...FLAGS.map((flag,i)=>({label:['无彩旗','红色','橙色','绿色','蓝色','紫色'][i],run(){filter=flag||'none';render();}}))]);}
@@ -1527,7 +1528,7 @@
       const flag = ev.target.closest('.wl-flag');
       if (flag) { ev.preventDefault(); flagMenu(flag); }
     });
-    panel.addEventListener('keydown',ev=>{const row=ev.target.closest('.wl-row');if(row&&!ev.target.closest('button')&&(ev.key==='Enter'||ev.key===' ')){ev.preventDefault();C.chooseSymbol(row.dataset.symbol);}});
+    panel.addEventListener('keydown',ev=>{const row=ev.target.closest('.wl-row');if(row&&!ev.target.closest('button')&&(ev.key==='Enter'||ev.key===' ')){ev.preventDefault();C.chooseSymbol(row.dataset.symbol);if(C.isMobileViewport?.())C.setWatchlistCollapsed?.(true,{persist:false});}});
     panel.addEventListener('dragstart',ev=>{const row=ev.target.closest('.wl-row');if(view.mode==='preset'||!row||ev.target.closest('button')){ev.preventDefault();return;}drag={symbol:row.dataset.symbol,section:row.dataset.section};ev.dataTransfer.effectAllowed='move';ev.dataTransfer.setData('text/plain',drag.symbol);row.classList.add('wl-dragging');});
     panel.addEventListener('dragover',ev=>{if(!drag)return;const section=ev.target.closest('.wl-section');if(section){ev.preventDefault();ev.dataTransfer.dropEffect='move';panel.querySelectorAll('.wl-drop-target').forEach(el=>el.classList.remove('wl-drop-target'));section.classList.add('wl-drop-target');}});
     panel.addEventListener('dragend',()=>{drag=null;panel.querySelectorAll('.wl-drop-target,.wl-dragging').forEach(el=>el.classList.remove('wl-drop-target','wl-dragging'));});
