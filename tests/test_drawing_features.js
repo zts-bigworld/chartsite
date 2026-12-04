@@ -59,6 +59,30 @@ async function anchorsAndRestore() {
   assert.equal(mapped(1e20, tradingDays).dataIndex, tradingDays.length + 50000);
   assert.equal(mapped(-1e20, tradingDays).dataIndex, -50000);
 
+  const recentDay = Date.UTC(2026, 11, 4);
+  const daily = Array.from({ length: 6000 }, (_, i) => ({ timestamp: recentDay - (5999 - i) * day }));
+  const legacy = CS.mapOverlayPointsForBars([{ dataIndex: 2006, value: 10 }], daily, '4h', '1d', 'overlay_1796282413988_1')[0];
+  assert.notEqual(legacy.dataIndex, 2006, 'legacy source index cannot be reused on another timeframe');
+  assert.ok(legacy.timestamp >= daily.at(-10).timestamp || legacy.dataIndex >= daily.length - 10,
+    'legacy point stays near the recent right edge');
+  const invalidCreated = CS.mapOverlayPointsForBars([{ dataIndex: 2006, value: 10 }], daily, '4h', '1d', 'overlay_1000000000000_1')[0];
+  assert.ok(invalidCreated.timestamp >= recentDay || invalidCreated.dataIndex >= daily.length - 1,
+    'creation dates outside the chart range fall back to its right edge');
+  assert.deepEqual(plain(CS.mapOverlayPointsForBars([{ dataIndex: 2006, value: 10 }], daily, '4h', '4h')[0]),
+    { dataIndex: 2006, value: 10 }, 'same timeframe keeps legacy indices until healing');
+  for (const dailyTs of [daily.at(-2).timestamp, recentDay]) {
+    for (const offset of [16, 20]) {
+      assert.equal(CS.mapOverlayPointsForBars([{ timestamp: dailyTs + offset * hour, value: 10 }], daily, '4h', '1d')[0].timestamp,
+        dailyTs, 'afternoon 4h candle belongs to the same daily candle, including today');
+    }
+  }
+  assert.equal(CS.mapOverlayPointsForBars([{ timestamp: recentDay + day, value: 10 }], daily, '4h', '1d')[0].dataIndex,
+    daily.length, 'the next daily boundary is future whitespace');
+  assert.equal(CS.mapOverlayPointsForBars([{ timestamp: 7 * hour, value: 10 }],
+    [0, 4, 8].map(n => ({ timestamp: n * hour })), '1h', '4h')[0].timestamp, 4 * hour);
+  assert.equal(CS.mapOverlayPointsForBars([{ timestamp: 6 * day, value: 10 }],
+    [0, 7, 14].map(n => ({ timestamp: n * day })), '1d', '1w')[0].timestamp, 0);
+
   const original = [{ timestamp: -2 * day, value: 10 }, { timestamp: 10 * day, value: 12 }, { timestamp: 13.25 * hour, value: 11 }];
   state.overlays = [{ id: 'path', name: 'tvPath', points: plain(original), extendData: { sourceInterval: '1d' } }];
   let instances, completed = 0;
@@ -80,6 +104,75 @@ async function anchorsAndRestore() {
   assert.deepEqual(plain(ctx.testHooks.strip(instances, true).points), original, 'anchors survive successive interval changes');
   await CS.setDrawingMtfSync(false, { fromPrefsSync: true });
   assert.equal(CS.getDrawingMtfSync(), false, 'server preference can apply before catalog loads');
+}
+
+function legacyHealing() {
+  const ctx = context();
+  load(ctx, 'app.js', 'window.testHooks={strip,restoreOverlays,state,setSaveHook:fn=>{scheduleSave=fn;}};');
+  const { state, restoreOverlays, strip, setSaveHook } = ctx.testHooks;
+  const hour = 3600000, bars = Array.from({ length: 8 }, (_, i) => ({ timestamp: i * 4 * hour }));
+  state.symbol = 'CMDTY:XAUUSD'; state.interval = '4h'; state.bars = bars;
+  let saves = 0;
+  setSaveHook(() => { saves++; });
+  const instances = new Map();
+  const chart = { createOverlay(spec) { instances.set(spec.id, spec); return spec.id; }, getOverlayById: id => instances.get(id) };
+  const makeOverlay = (id, sourceInterval) => ({ id, name: 'segment', extendData: { sourceInterval },
+    points: [{ dataIndex: 2, value: 10 }, { dataIndex: 10, value: 12 }, { dataIndex: -1, value: 11 }] });
+  state.overlays = [makeOverlay('legacy', '4h'), makeOverlay('missing-interval'), makeOverlay('other-interval', '1d')];
+  restoreOverlays(chart, bars);
+  const expected = [{ timestamp: 8 * hour, value: 10 }, { timestamp: 40 * hour, value: 12 }, { timestamp: -4 * hour, value: 11 }];
+  assert.deepEqual(plain(state.overlays[0].points), expected, 'source timeframe heals historical and extrapolated indices');
+  assert.deepEqual(plain(state.overlays[1].points), expected, 'missing source timeframe can heal on its current chart');
+  assert.equal(state.overlays[2].points[0].dataIndex, 2, 'another source timeframe is not permanently guessed');
+  assert.deepEqual(plain(strip(instances.get('legacy'), true).points), expected, 'healed anchors survive a chart save');
+  ctx.flushTimers();
+  assert.equal(saves, 0, 'not-ready unit/chart context never saves');
+  state.ready = true;
+  state.overlays = [makeOverlay('ready-a', '4h'), makeOverlay('ready-b', '4h')];
+  restoreOverlays(chart, bars);
+  assert.equal(saves, 0, 'healing waits until the chart becomes ready');
+  ctx.flushTimers();
+  assert.equal(saves, 1, 'multiple healed rows schedule one debounced save');
+  state.overlays = [makeOverlay('switch', '4h')];
+  restoreOverlays(chart, bars);
+  state.interval = '1d';
+  ctx.flushTimers();
+  assert.equal(saves, 1, 'a timeframe switch cancels the stale healing save');
+}
+
+async function legacySymbolAliases() {
+  let requests = 0;
+  const ctx = context({ fetch() { requests++; throw Error('unexpected request'); } });
+  load(ctx, 'app.js', 'window.testState=state;');
+  const CS = ctx.ChartSite;
+  ctx.testState.symbols = [{ symbol: 'CMDTY:XAUUSD', code: 'XAU/USD', name: '伦敦金', market: 'commodity' },
+    { symbol: 'CMDTY:XAGUSD', code: 'XAG', name: '伦敦银', market: 'commodity' }];
+  for (const metal of ['XAU', 'XAG']) {
+    ctx.testState.symbol = 'CMDTY:' + metal + 'USD';
+    const alias = 'CMDTY:' + metal + '_SPOT';
+    assert.equal(CS.resolveSymbolAlias(alias), ctx.testState.symbol);
+    await CS.ensureSymbols([alias]);
+    await CS.chooseSymbol(alias);
+  }
+  assert.equal(requests, 0, 'legacy watchlist IDs resolve to already-loaded canonical instruments');
+  ctx.document.readyState = 'loading';
+  load(ctx, 'watchlist.js', 'window.testWatchlist={init:cs=>{C=cs;},syncCatalog,catalogItem,quoteFor,row,symbols,containsSymbol,addPresetSymbol,setModel:value=>{model=value;},setQuotes:value=>{quotes=value;}};');
+  const watchlist = ctx.testWatchlist;
+  watchlist.init(CS); watchlist.syncCatalog();
+  ctx.testState.symbol = 'CMDTY:XAUUSD';
+  watchlist.setQuotes({ 'CMDTY:XAUUSD': { price: 4200 } });
+  const item = { symbol: 'CMDTY:XAU_SPOT' };
+  assert.equal(watchlist.catalogItem(item.symbol).name, '伦敦金');
+  assert.equal(watchlist.quoteFor(item.symbol).price, 4200);
+  const html = watchlist.row(item, { id: 'legacy-section' });
+  assert.ok(html.includes('wl-selected') && html.includes('4,200.000'), 'legacy row shows canonical selection and price');
+  const list = { id: 'test', name: 'Test', sections: [{ id: 'legacy-section', items: [item] }] };
+  watchlist.setModel({ activeListId: 'test', lists: [list] });
+  assert.deepEqual([...watchlist.symbols()], ['CMDTY:XAUUSD'], 'search watchlist membership uses canonical IDs');
+  assert.equal(watchlist.containsSymbol(list, 'CMDTY:XAUUSD'), true, 'detail action recognizes existing legacy gold');
+  watchlist.addPresetSymbol('CMDTY:XAUUSD');
+  assert.equal(list.sections[0].items.length, 1, 'canonical gold cannot duplicate an existing legacy entry');
+  assert.equal(item.symbol, 'CMDTY:XAU_SPOT', 'lookup preserves the stored watchlist entry');
 }
 
 function geometry() {
@@ -207,6 +300,8 @@ async function preferences() {
 
 (async () => {
   await anchorsAndRestore();
+  legacyHealing();
+  await legacySymbolAliases();
   geometry();
   initialPriceRange();
   await preferences();

@@ -78,8 +78,6 @@ INTERVALS = ["1m", "5m", "15m", "30m", "60m", "1h", "4h", "1d", "1w", "1M"]
 CN_FUTURES_INTERVALS = ["15m", "30m", "1h", "1d"]
 
 GLOBAL_COMMODITIES = [
-    ("CMDTY:XAUUSD", "GC=F", "XAUUSD 黄金期货/美元 Gold"),
-    ("CMDTY:XAGUSD", "SI=F", "XAGUSD 白银期货/美元 Silver"),
     ("CMDTY:HG", "HG=F", "HG 伦铜/美精铜期货 Copper"),
     ("CMDTY:PL", "PL=F", "PL 铂金期货 Platinum"),
     ("CMDTY:PA", "PA=F", "PA 钯金期货 Palladium"),
@@ -345,7 +343,8 @@ CURATED_EQUITIES = [
 ]
 
 MACRO = [
-    instrument("CMDTY:XAU_SPOT", "XAUUSD 伦敦金/黄金现货 Spot Gold", "commodity", "Twelve Data", list(YAHOO_INTERVALS), code="XAU/USD"),
+    instrument("CMDTY:XAUUSD", "XAUUSD 伦敦金/现货黄金 Spot Gold", "commodity", "Twelve Data", list(YAHOO_INTERVALS), code="XAU/USD"),
+    instrument("CMDTY:XAGUSD", "XAGUSD 伦敦银/现货白银 Spot Silver", "commodity", "Sina Spot", list(YAHOO_INTERVALS), code="XAG"),
     instrument("FX:USD/CNH", "USD/CNH 美元/离岸人民币 Offshore RMB", "fx", "Twelve Data", list(YAHOO_INTERVALS), code="USD/CNH"),
     instrument("INDEX:HSTECH", "HSTECH 恒生科技指数 Hang Seng TECH", "index", "EODHD", ["1d"], code="HSTECH.INDX"),
     instrument("INDEX:CSI300", "CSI300 沪深300指数 (BaoStock)", "index", "BaoStock", ["1d", "1w"], code="sh.000300"),
@@ -952,7 +951,11 @@ def resolve_instrument(symbol: str) -> dict | None:
     return item
 
 
+SYMBOL_ALIASES = {"CMDTY:XAU_SPOT": "CMDTY:XAUUSD", "CMDTY:XAG_SPOT": "CMDTY:XAGUSD"}
+
+
 def _resolve_base(symbol: str) -> dict | None:
+    symbol = SYMBOL_ALIASES.get(symbol, symbol)
     item = instruments().get(symbol)
     if item is not None:
         return item

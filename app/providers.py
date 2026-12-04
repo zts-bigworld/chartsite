@@ -210,12 +210,17 @@ def fetch_yahoo(
 
     # Yahoo appends a latest-trade snapshot after native candles. Its changing
     # seconds must not become independent bars. If it repeats a native timestamp,
-    # skip only the appended occurrence so the earlier native OHLC survives.
+    # skip only intraday snapshots; daily snapshots update the native date bucket.
     market_time = (res.get("meta") or {}).get("regularMarketTime")
     live_tail = len(timestamps) - 1 if timestamps and market_time is not None and timestamps[-1] == market_time else None
+    try:
+        ex_tz = ZoneInfo((res.get("meta") or {}).get("exchangeTimezoneName") or "UTC")
+    except Exception:
+        ex_tz = dt.timezone.utc
+    prev_daily_date = prev_daily_ts = prev_local_tod = None
     dedup: dict[int, tuple] = {}
     for idx, ts_raw in enumerate(timestamps):
-        if idx == live_tail:
+        if idx == live_tail and yf_iv != "1d":
             continue
         if ts_raw is None:
             continue
@@ -246,6 +251,14 @@ def fetch_yahoo(
         v_raw = volumes[idx] if idx < len(volumes) else 0
         vol = float(v_raw) if (v_raw is not None and math.isfinite(float(v_raw))) else 0.0
         ts = int(ts_raw)
+        if yf_iv == "1d":
+            local = dt.datetime.fromtimestamp(ts, tz=ex_tz)
+            if idx == live_tail:
+                ts = (prev_daily_ts if prev_daily_ts is not None and local.date() == prev_daily_date
+                      else int(dt.datetime.combine(local.date(), prev_local_tod or dt.time(0, 0),
+                                                   tzinfo=ex_tz).timestamp()))
+            else:
+                prev_daily_date, prev_daily_ts, prev_local_tod = local.date(), ts, local.time()
         dedup[ts] = (ts, o, hi, lo, c, vol, 0.0)
 
     return [dedup[k] for k in sorted(dedup)]
@@ -437,6 +450,92 @@ def fetch_sina_futures(code: str, interval: str) -> list[tuple]:
         except Exception:
             continue
     return [dedup[k] for k in sorted(dedup)]
+
+
+def fetch_sina_global_spot(code: str, interval: str) -> list[tuple]:
+    """Sina London spot history, returned with bar-open epoch seconds."""
+    encoded = quote(code, safe="")
+    daily = interval == "1d"
+    mtype = {"15m": 15, "30m": 30, "1h": 60, "60m": 60}.get(interval)
+    if not daily and mtype is None:
+        raise ProviderError(f"unsupported Sina spot interval: {interval}")
+    url = (
+        "https://stock2.finance.sina.com.cn/futures/api/jsonp.php/var%20_x=/"
+        f"GlobalFuturesService.getGlobalFuturesDailyKLine?symbol={encoded}"
+        if daily else
+        "https://gu.sina.cn/ft/api/jsonp.php/var%20_x=/"
+        f"GlobalService.getMink?symbol={encoded}&type={mtype}"
+    )
+    last_error = None
+    for _ in range(2):
+        try:
+            response = requests.get(url, headers=SINA_HEADERS, timeout=18 if daily else 15)
+            response.raise_for_status()
+            match = re.search(r"(\[.*\])", response.text, re.S)
+            values = json.loads(match.group(1)) if match else []
+            if not isinstance(values, list):
+                raise ValueError("invalid Sina spot array")
+            dedup = {}
+            for row in values:
+                try:
+                    if daily:
+                        stamp = dt.datetime.strptime(str(row["date"])[:10], "%Y-%m-%d").replace(tzinfo=dt.timezone.utc)
+                        o, h, l, c = (float(row[k]) for k in ("open", "high", "low", "close"))
+                    else:
+                        stamp = dt.datetime.strptime(row["d"], "%Y-%m-%d %H:%M:%S").replace(tzinfo=CN_TZ)
+                        stamp -= dt.timedelta(minutes=mtype)
+                        o, h, l, c = (float(row[k]) for k in ("o", "h", "l", "c"))
+                    if not all(math.isfinite(v) for v in (o, h, l, c)) or c <= 0:
+                        continue
+                    try:
+                        vol = float(row.get("v", row.get("volume")) or 0)
+                        if not math.isfinite(vol):
+                            vol = 0.0
+                    except (TypeError, ValueError):
+                        vol = 0.0
+                    ts = int(stamp.timestamp())
+                    dedup[ts] = (ts, o, max(o, h, l, c), min(o, h, l, c), c, vol, 0.0)
+                except (KeyError, TypeError, ValueError, OverflowError):
+                    continue
+            if dedup:
+                return [dedup[k] for k in sorted(dedup)]
+            last_error = "empty valid history"
+        except Exception as exc:
+            last_error = str(exc)
+    raise ProviderError(f"Sina spot {code} {interval}: {last_error}")
+
+
+def fetch_sina_global_spot_quotes(codes: list[str]) -> dict[str, dict]:
+    if not codes:
+        return {}
+    response = requests.get("https://hq.sinajs.cn/list=" + ",".join(f"hf_{c}" for c in codes),
+                            headers=SINA_HEADERS, timeout=(3, 6))
+    response.raise_for_status()
+    response.encoding = "gbk"
+    out = {}
+    for match in re.finditer(r'var\s+hq_str_hf_([^=\s]+)="([^"]*)"', response.text):
+        code, raw = match.groups()
+        fields = raw.split(",")
+        if code not in codes:
+            continue
+        fields += [""] * max(0, 13 - len(fields))
+        def num(value):
+            try:
+                parsed = float(value)
+                return parsed if math.isfinite(parsed) else None
+            except (TypeError, ValueError):
+                return None
+        price = num(fields[0])
+        if price is None or price <= 0:
+            continue
+        try:
+            stamp = dt.datetime.fromisoformat(f"{fields[12]}T{fields[6]}").replace(tzinfo=CN_TZ)
+            updated = int(stamp.timestamp() * 1000)
+        except ValueError:
+            updated = int(time.time() * 1000)
+        out[code] = dict(price=price, prev=num(fields[7]), high=num(fields[4]),
+                         low=num(fields[5]), opening=num(fields[8]), updated=updated)
+    return out
 
 
 def search_yahoo_remote(query: str, count: int = 12) -> list[dict]:

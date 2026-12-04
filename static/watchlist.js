@@ -34,18 +34,22 @@
   const groupCache=new Map(), groupRequests=new Map(), catalog=new Map();
   const state = () => C.getState();
   const currentSymbol = () => C.getActiveSymbol?.() ?? state().symbol;
+  const canonicalSymbol = symbol => C.resolveSymbolAlias?.(symbol) || symbol;
+  const quoteFor = symbol => quotes[canonicalSymbol(symbol)] || quotes[symbol];
   const syncCatalog = (items=state().symbols) => { for(const item of items||[]) catalog.set(item.symbol,item); };
   const saveView = () => {try {localStorage.setItem(VIEW_KEY,JSON.stringify(view));}catch(_) {}};
   const presetGroup = () => presetIndex?.groups.find(group=>group.id===view.groupId);
   const active = () => model?.lists.find(list => list.id === model.activeListId) || model?.lists[0];
-  const catalogItem = symbol => catalog.get(symbol) || {symbol,code:symbol,name:symbol};
+  const catalogItem = symbol => catalog.get(canonicalSymbol(symbol)) || {symbol,code:symbol,name:symbol};
   const code = item => C.shortCode?.(item) || String(item.symbol || item.code || '').replace(/^[^:]+:/,'');
   const notice = message => {
     if (!message && presetNoticeText) return;
     const el = panel?.querySelector('.wl-notice');
     if (el) { el.textContent = message; el.hidden = !message; }
   };
-  const symbols = () => new Set(model?.lists.flatMap(list => list.sections.flatMap(section => section.items.map(item=>item.symbol))) || []);
+  const symbols = () => new Set(model?.lists.flatMap(list => list.sections.flatMap(section => section.items.map(item=>canonicalSymbol(item.symbol)))) || []);
+  const containsSymbol = (list, symbol) => Boolean(list?.sections.some(section =>
+    section.items.some(item => canonicalSymbol(item.symbol) === canonicalSymbol(symbol))));
   const emit = (name,payload) => C.emitEvent?.(name,payload);
   function defaults() {
     const section = (id,name,items) => ({id,name,collapsed:false,items:items.map(symbol=>({symbol}))});
@@ -107,8 +111,8 @@
   function visibleItems(section,ignoreFilter=false) {
     let items=section.items.filter(item=>ignoreFilter || !filter || (filter==='none'?!item.flag:item.flag===filter));
     if(sort.dir) items=items.map((item,i)=>({item,i})).sort((a,b)=>{
-      const av=sort.key==='symbol'?code(catalogItem(a.item.symbol)):quotes[a.item.symbol]?.[sort.key];
-      const bv=sort.key==='symbol'?code(catalogItem(b.item.symbol)):quotes[b.item.symbol]?.[sort.key];
+      const av=sort.key==='symbol'?code(catalogItem(a.item.symbol)):quoteFor(a.item.symbol)?.[sort.key];
+      const bv=sort.key==='symbol'?code(catalogItem(b.item.symbol)):quoteFor(b.item.symbol)?.[sort.key];
       if(av==null&&bv==null) return a.i-b.i;
       if(av==null) return 1; if(bv==null) return -1;
       return (typeof av==='string'?av.localeCompare(bv):av-bv)*sort.dir || a.i-b.i;
@@ -322,7 +326,7 @@
   }
   function addPresetSymbol(symbol) {
     const list=active();
-    if(list.sections.some(section=>section.items.some(item=>item.symbol===symbol))){notice('该品种已在「'+list.name+'」中');return;}
+    if(containsSymbol(list,symbol)){notice('该品种已在「'+list.name+'」中');return;}
     let section=list.sections[0];
     if(!section){section={id:uid(),name:'自选品种',items:[]};list.sections.push(section);}
     section.items.push({symbol});changed(false);notice('已加入「'+list.name+'」');
@@ -333,7 +337,7 @@
     return `<span class="wl-badge${large?' wl-badge-large':''}" style="--wl-hue:${hue}">${esc(text)}</span>`;
   }
   function row(item,section,preset=false) {
-    const meta=catalogItem(item.symbol), q=quotes[item.symbol] || {}, selected=currentSymbol()===item.symbol, digits=precision(meta,q.price);
+    const meta=catalogItem(item.symbol), q=quoteFor(item.symbol) || {}, selected=currentSymbol()===canonicalSymbol(item.symbol), digits=precision(meta,q.price);
     return `<div class="wl-row${preset?' wl-preset-row':''}${selected?' wl-selected':''}" draggable="${!preset}" tabindex="0" role="button" aria-label="查看 ${esc(meta.name)}" aria-current="${selected}" data-symbol="${esc(item.symbol)}" data-section="${esc(section.id)}">
       ${preset?`<button class="wl-add" data-action="addPreset" title="加入当前自选清单" aria-label="加入 ${esc(code(meta))} 到当前自选清单">${svg('plus')}</button>${presetGroup()?.canEdit?`<button class="wl-preset-remove" data-action="removePresetItem" title="从当前分组移除" aria-label="从当前分组移除 ${esc(code(meta))}">×</button>`:''}`:`<button class="wl-flag ${item.flag?'wl-flag-'+item.flag:''}" data-action="flag" title="切换彩旗；右键筛选" aria-label="切换彩旗">${svg('flag')}</button>`}
       <span class="wl-symbol" title="${esc(meta.name)}">${badge(meta)}<span><span class="wl-code">${esc(code(meta))}</span>${preset&&isETF()&&item.weight!=null?`<small class="wl-weight">${esc(item.weight)}</small>`:''}</span></span>
@@ -412,7 +416,7 @@
       profile.innerHTML = profileHtml(symbol);
       detail.scrollTop = 0;
     }
-    const listed = Boolean(active()?.sections.some(section => section.items.some(item => item.symbol === symbol)));
+    const listed = containsSymbol(active(), symbol);
     const listLabel = listed ? '从当前清单移除' : '加入当前清单';
     const heading = detail.querySelector('.wl-detail-heading');
     const headingHtml = badge(item,true)+'<strong title="'+esc(symbol)+'">'+esc(code(item))+'</strong>' +
@@ -780,7 +784,7 @@
   }
   function updateQuoteRows(updated) {
     for(const rowEl of panel.querySelectorAll('.wl-row')) {
-      const symbol=rowEl.dataset.symbol;
+      const symbol=canonicalSymbol(rowEl.dataset.symbol);
       if(!updated.has(symbol))continue;
       const q=quotes[symbol]||{},digits=precision(catalogItem(symbol),q.price);
       const cells=rowEl.querySelectorAll('.wl-value');
@@ -814,7 +818,7 @@
   async function refreshQuotes(force=true) {
     if(!ready || document.hidden) return;
     if(quoteBusy) {quoteAgain=true;return;}
-    const wanted=view.mode==='preset'?viewportSymbols():[...new Set([currentSymbol(),...active().sections.flatMap(section=>section.items.map(item=>item.symbol))].filter(Boolean))];
+    const wanted=[...new Set((view.mode==='preset'?viewportSymbols():[currentSymbol(),...active().sections.flatMap(section=>section.items.map(item=>item.symbol))]).filter(Boolean).map(canonicalSymbol))];
     const ids=wanted.filter(symbol=>force||!quotes[symbol]);
     if(!ids.length)return;
     quoteBusy=true;
@@ -1391,8 +1395,8 @@
     else if (action === 'toggleDetailSymbol') {
       const symbol = currentSymbol();
       if (!symbol) return;
-      if (list.sections.some(section => section.items.some(item => item.symbol === symbol))) {
-        for (const section of list.sections) section.items = section.items.filter(item => item.symbol !== symbol);
+      if (containsSymbol(list, symbol)) {
+        for (const section of list.sections) section.items = section.items.filter(item => canonicalSymbol(item.symbol) !== symbol);
         changed(false);
       } else addPresetSymbol(symbol);
     }
@@ -1533,13 +1537,13 @@
       if(ev.key==='Escape'){closePopup(true);return;}
       if(!ready||popup||ev.defaultPrevented||ev.ctrlKey||ev.metaKey||ev.altKey||!['ArrowUp','ArrowDown'].includes(ev.key)||document.querySelector('dialog[open]')||Array.from(document.querySelectorAll('.symbol-search-modal,[role="dialog"],#intervalPopover,.workspace-popover')).some(el=>el.getClientRects().length)||ev.target.closest('input,textarea,select,[contenteditable="true"]'))return;
       const items=displayItems();
-      if(!items.length)return;ev.preventDefault();const index=items.findIndex(item=>item.symbol===currentSymbol()),next=index<0?0:Math.max(0,Math.min(items.length-1,index+(ev.key==='ArrowDown'?1:-1)));C.chooseSymbol(items[next].symbol);
+      if(!items.length)return;ev.preventDefault();const index=items.findIndex(item=>canonicalSymbol(item.symbol)===currentSymbol()),next=index<0?0:Math.max(0,Math.min(items.length-1,index+(ev.key==='ArrowDown'?1:-1)));C.chooseSymbol(items[next].symbol);
     });
     C.onEvent('catalogLoaded',event=>{syncCatalog(event?.symbols);if(!ready)load();else render();});
     C.onEvent('symbolChanged',()=>{if(ready){
       const item=C.getCurrentSymbol?.();if(item)catalog.set(item.symbol,item);
       const focused=!!document.activeElement?.closest('.wl-row');
-      for(const row of panel.querySelectorAll('.wl-row')){const selected=row.dataset.symbol===currentSymbol();row.classList.toggle('wl-selected',selected);row.setAttribute('aria-current',String(selected));}
+      for(const row of panel.querySelectorAll('.wl-row')){const selected=canonicalSymbol(row.dataset.symbol)===currentSymbol();row.classList.toggle('wl-selected',selected);row.setAttribute('aria-current',String(selected));}
       const selected=panel.querySelector('.wl-selected');selected?.scrollIntoView({block:'nearest'});if(focused)selected?.focus({preventScroll:true});renderDetail();refreshQuotes(false);
     }});
     C.onEvent('barsLoaded',renderDetail);

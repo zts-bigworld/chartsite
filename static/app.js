@@ -6,6 +6,8 @@
   const CUSTOM_INTERVALS_KEY = 'chartsite.customIntervals.v1';
   const IV_PINNED_KEY = 'chartsite.intervalPopoverPinned.v1';
   const IV_POS_KEY = 'chartsite.intervalPopoverPos.v1';
+  const SYMBOL_ALIASES = { 'CMDTY:XAU_SPOT': 'CMDTY:XAUUSD', 'CMDTY:XAG_SPOT': 'CMDTY:XAGUSD' };
+  const resolveSymbolAlias = symbol => SYMBOL_ALIASES[symbol] || symbol;
   let intervalPopoverPinned = readStored(IV_PINNED_KEY, false) === true;
   let intervalPopoverPos = readStored(IV_POS_KEY, null);
 
@@ -527,19 +529,34 @@
     return match ? Number(match[1]) * ({ m: 60000, h: 3600000, d: 86400000, w: 604800000, M: 2592000000, y: 31536000000 })[match[2]] : 0;
   }
 
-  function mapOverlayPointsForBars(points, bars, sourceInterval) {
+  function mapOverlayPointsForBars(points, bars, sourceInterval, currentInterval = state.interval, overlayId = '') {
     if (!bars?.length) return (points || []).map(p => ({ ...p }));
     const step = computeBarStepMs(bars);
     const first = bars[0].timestamp, last = bars.at(-1).timestamp;
     const sourceStep = intervalApproxMs(sourceInterval);
+    const currentStep = intervalApproxMs(currentInterval) || step;
+    const isCoarserTarget = sourceStep > 0 && sourceStep < step * 0.9;
+    const isFinerTarget = sourceStep > step * 1.1;
     const calendarStep = bars.length >= 20 ? Math.max(step, (last - first) / (bars.length - 1)) : step;
     return (points || []).map(p => {
-      const { timestamp, value } = p || {};
+      let { timestamp, value } = p || {};
+      if (!Number.isFinite(timestamp) && Number.isFinite(p?.dataIndex)) {
+        const intervalDiffers = Boolean(sourceInterval && currentInterval && sourceInterval !== currentInterval)
+          || (sourceStep > 0 && Math.abs(sourceStep - currentStep) / Math.max(sourceStep, currentStep) > 0.15);
+        if (!intervalDiffers) return { ...p };
+        const createdMs = Number(/^overlay_(\d{13})_/.exec(overlayId)?.[1]);
+        const anchorTs = createdMs >= first - calendarStep * 5 && createdMs <= last + step * 10 ? createdMs : last;
+        const legacyLimit = /[mh]$/.test(sourceInterval || '') ? 2000 : 10000;
+        const deltaBars = p.dataIndex - (legacyLimit - 1);
+        timestamp = anchorTs + deltaBars * (sourceStep || currentStep);
+      }
       if (!Number.isFinite(timestamp)) return { ...p };
-      if (timestamp < first - step / 2 || timestamp > last + step / 2) {
+      const futureBoundary = isCoarserTarget ? last + step : last + step / 2;
+      if (timestamp < first - step / 2 || timestamp >= futureBoundary) {
         const dt = timestamp < first ? timestamp - first : timestamp - last;
         const effectiveStep = Math.abs(dt) <= step * 4 ? step : calendarStep;
-        const offset = Math.round(dt / effectiveStep);
+        const offset = timestamp >= futureBoundary && isCoarserTarget
+          ? Math.max(1, Math.floor(dt / effectiveStep)) : Math.round(dt / effectiveStep);
         return { dataIndex: Math.max(-50000, Math.min(bars.length + 50000, (timestamp < first ? 0 : bars.length - 1) + offset)), value };
       }
       let lo = 0, hi = bars.length - 1;
@@ -548,7 +565,10 @@
         if (bars[mid].timestamp <= timestamp) lo = mid;
         else hi = mid - 1;
       }
-      if (sourceStep > step * 1.1) {
+      if (isCoarserTarget && bars[lo].timestamp <= timestamp && timestamp < bars[lo].timestamp + step) {
+        return { timestamp: bars[lo].timestamp, value };
+      }
+      if (isFinerTarget) {
         // Prefer the first available target candle in the source candle's window.
         const candidate = bars[lo].timestamp >= timestamp ? lo : lo + 1;
         if (bars[candidate]?.timestamp < timestamp + sourceStep) return { timestamp: bars[candidate].timestamp, value };
@@ -644,10 +664,24 @@
 
   function restoreOverlays(chart, barsRef = displayBars()) {
     mappedPointSnapshots.clear();
+    const symSnap = state.symbol, ivSnap = state.interval;
+    let healed = false;
     for (const ov of state.overlays) {
       try {
+        if (barsRef.length > 0 && (!ov.extendData?.sourceInterval || ov.extendData.sourceInterval === state.interval)
+            && ov.points?.some(p => Number.isFinite(p?.dataIndex) && !Number.isFinite(p?.timestamp))) {
+          const step = computeBarStepMs(barsRef);
+          ov.points = ov.points.map(p => {
+            if (Number.isFinite(p?.timestamp) || !Number.isFinite(p?.dataIndex)) return p;
+            const index = Math.round(p.dataIndex);
+            const timestamp = index >= barsRef.length ? barsRef.at(-1).timestamp + (index - (barsRef.length - 1)) * step
+              : index < 0 ? barsRef[0].timestamp + index * step : barsRef[index].timestamp;
+            return { timestamp, value: p.value };
+          });
+          healed = true;
+        }
         const origPoints = JSON.parse(JSON.stringify(ov.points || []));
-        const mappedPoints = mapOverlayPointsForBars(origPoints, barsRef, ov.extendData?.sourceInterval);
+        const mappedPoints = mapOverlayPointsForBars(origPoints, barsRef, ov.extendData?.sourceInterval, state.interval, ov.id);
         const spec = {
           id: ov.id,
           groupId: 'tv_drawings',
@@ -686,6 +720,9 @@
         console.warn('restore overlay failed', ov.name, e);
       }
     }
+    if (healed) setTimeout(() => {
+      if (state.ready && state.symbol === symSnap && state.interval === ivSnap) scheduleSave();
+    }, 0);
   }
 
   /* ---------------- custom timeframe popover ---------------- */
@@ -976,7 +1013,7 @@
   }
 
   async function ensureSymbols(symbolsList) {
-    const missing = [...new Set((symbolsList || []).filter(Boolean))]
+    const missing = [...new Set((symbolsList || []).filter(Boolean).map(resolveSymbolAlias))]
       .filter((sym) => !state.symbols.some((x) => x.symbol === sym));
     if (!missing.length) return [];
     const added = [];
@@ -1038,7 +1075,7 @@
     const seedExtra = readBootstrapSeedSymbols(q.get('symbol'));
     const bootUrl = '/api/bootstrap' + (seedExtra.length ? '?symbols=' + encodeURIComponent(seedExtra.join(',')) : '');
     const catalog = await api(bootUrl);
-    state.watchlist = new Set(catalog.watchlist || []);
+    state.watchlist = new Set((catalog.watchlist || []).map(resolveSymbolAlias));
     const counts = { ...(catalog.counts || {}) };
     state.symbols = (catalog.items || []).map((s) => {
       if (!catalog.counts) counts[s.market] = (counts[s.market] || 0) + 1;
@@ -1048,7 +1085,7 @@
     state.marketCounts = counts;
     state.totalCatalogCount = Number(catalog.total) || state.symbols.length;
 
-    const wanted = state.symbols.find((s) => s.symbol === q.get('symbol'))
+    const wanted = state.symbols.find((s) => s.symbol === resolveSymbolAlias(q.get('symbol')))
       || state.symbols.find((s) => s.symbol === 'CMDTY:XAUUSD')
       || state.symbols.find((s) => s.symbol === catalog.watchlist?.[0]) || state.symbols[0];
     state.symbol = wanted.symbol;
@@ -1113,6 +1150,7 @@
 
   let symbolChoiceRequest = 0, intervalChoiceRequest = 0;
   async function chooseSymbol(symbol) {
+    symbol = resolveSymbolAlias(symbol);
     if (!symbol || symbol === state.symbol) return;
     const choice = ++symbolChoiceRequest;
     if (!state.symbols.some((s) => s.symbol === symbol)) {
@@ -1829,6 +1867,7 @@
     getSelectedOverlayId: () => state.selectedOverlay,
     getCurrentSymbol: currentSymbol,
     getActiveSymbol: () => state.symbol,
+    resolveSymbolAlias,
     getPriceDecimals: () => priceDecimalsFor(currentSymbol()),
     getDisplayBars: displayBars,
     getDrawingMtfSync, setDrawingMtfSync, mapOverlayPointsForBars,

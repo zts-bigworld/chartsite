@@ -20,7 +20,8 @@ for name, attributes in {
     "universe": {"MACRO": [], "SPOT": "", "FUTURES": "", "YAHOO_MARKETS": set(),
                  "instruments": lambda: {}, "resolve_instrument": lambda symbol: None},
     "providers": {"CN_TZ": dt.timezone.utc, "SINA_HEADERS": {}, "YAHOO_HEADERS": {},
-                  "YAHOO_HOSTS": [""], "fetch_twelvedata_quote": lambda *args: {}},
+                  "YAHOO_HOSTS": [""], "fetch_twelvedata_quote": lambda *args: {},
+                  "fetch_sina_global_spot_quotes": lambda *args: {}},
 }.items():
     module = types.ModuleType(f"{PACKAGE}.{name}")
     module.__dict__.update(attributes)

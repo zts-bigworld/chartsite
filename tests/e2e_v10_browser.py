@@ -870,6 +870,112 @@ def test_better_interface_a11y(b):
         b.settle(0.2)
     print("TEST_BETTER_INTERFACE_A11Y_PASSED", flush=True)
 
+def test_search_modal_and_london_spot(b):
+    b.resize(1440, 900)
+    catalog = b.js("""(async () => {
+      const [gold, silver, boot] = await Promise.all([
+        ChartSite.api('/api/search?q=' + encodeURIComponent('伦敦金') + '&remote=0'),
+        ChartSite.api('/api/search?q=' + encodeURIComponent('伦敦银') + '&remote=0'),
+        ChartSite.api('/api/bootstrap?symbols=CMDTY%3AXAUUSD,CMDTY%3AXAGUSD,CMDTY%3AXAU_SPOT'),
+      ]);
+      return {gold: gold.items, silver: silver.items, boot: boot.items};
+    })()""")
+    for symbol, label, source, code, results in (
+        ("CMDTY:XAUUSD", "伦敦金", "Twelve Data", "XAU/USD", catalog["gold"]),
+        ("CMDTY:XAGUSD", "伦敦银", "Sina Spot", "XAG", catalog["silver"]),
+    ):
+        for items in (results, catalog["boot"]):
+            rows = [item for item in items if item["symbol"] == symbol]
+            require(len(rows) == 1 and label in rows[0]["label"] and rows[0]["source"] == source
+                    and rows[0]["code"] == code, "London spot search/bootstrap mismatch: " + symbol)
+            require(not any(item["symbol"] == "CMDTY:XAU_SPOT" for item in items),
+                    "Legacy London gold appears as a duplicate")
+
+    b.click('#symbolTrigger')
+    b.wait("!document.getElementById('symbolSearchBackdrop').hidden")
+    b.click('.search-market-pill[data-market="all"]')
+    b.js("document.getElementById('globalSymbolQuery').focus()")
+    b.check("""(() => {
+      const input = document.getElementById('globalSymbolQuery');
+      const field = getComputedStyle(input.closest('.search-field'));
+      return getComputedStyle(input).outlineStyle === 'none' && field.boxShadow !== 'none' &&
+        parseFloat(field.borderTopWidth) > 0 && field.borderTopColor === 'rgb(41, 98, 255)';
+    })()""", "Search input must have one visible parent focus ring")
+    b.call('Input.insertText', {'text': '伦敦金'})
+    b.wait("!document.querySelector('.search-clear-btn').hidden && document.querySelectorAll('.search-result').length > 0")
+    b.check("""(() => {
+      const rows = [...document.querySelectorAll('.search-result')];
+      return rows.length === 1 && rows[0].innerText.includes('伦敦金') &&
+        rows[0].innerText.includes('Twelve Data') && !rows[0].innerText.includes('XAU_SPOT') &&
+        document.querySelector('.search-results-caption').innerText.includes('商品 · 1 项');
+    })()""", "London gold search must show its single canonical entry")
+    b.screenshot('v10_search_modal.png')
+    b.click('.search-clear-btn')
+    b.check("document.getElementById('globalSymbolQuery').value === '' && document.querySelector('.search-clear-btn').hidden && document.activeElement.id === 'globalSymbolQuery'",
+            "Search clear button did not reset text, visibility and focus")
+    b.key('Escape')
+    b.wait("document.getElementById('symbolSearchBackdrop').hidden")
+    b.check("document.activeElement.id === 'symbolTrigger'", "Search did not return focus to its opener")
+
+    bars = b.js("""(async () => {
+      const [daily, fourHour] = await Promise.all(['1d', '4h'].map(interval =>
+        ChartSite.api('/api/klines?symbol=CMDTY%3AXAUUSD&interval=' + interval + '&limit=10000')));
+      return {daily: daily.bars.at(-1), fourHour: fourHour.bars.at(-1)};
+    })()""")
+    require(bars.get('daily') and bars.get('fourHour'), 'London gold latest candles are missing')
+    daily, four_hour = bars['daily'], bars['fourHour']
+    day_ms = 86_400_000
+    require(daily['timestamp'] % day_ms == 0 and
+            daily['timestamp'] // day_ms == four_hour['timestamp'] // day_ms,
+            'London gold 1d/4h latest dates disagree or daily open is not UTC midnight')
+    require(daily['close'] > 0 and four_hour['close'] > 0 and
+            abs(daily['close'] - four_hour['close']) / daily['close'] < 0.005,
+            'London gold 1d/4h latest prices disagree by at least 0.5%')
+
+    previous = b.js("({symbol: ChartSite.getState().symbol, interval: ChartSite.getState().interval, sync: ChartSite.getDrawingMtfSync()})")
+    overlay_id = 'overlay_1796282413988_1'
+    gold_key = ('CMDTY:XAUUSD', '__all__')
+    previous_mock = b.mock_drawings.get(gold_key)
+    try:
+        b.js("ChartSite.ensureSymbols(['CMDTY:XAUUSD'])")
+        b.js("ChartSite.chooseSymbol('CMDTY:XAU_SPOT')")
+        b.wait("ChartSite.getState().symbol === 'CMDTY:XAUUSD' && (" + READY + ")", 65)
+        b.js("ChartSite.setDrawingMtfSync(true, {fromPrefsSync: true})")
+        b.js("ChartSite.setInterval('1d')")
+        b.wait("ChartSite.getState().interval === '1d' && (" + READY + ")", 65)
+        b.js("ChartSite.scheduleSave(true)")
+        b.mock_drawings[gold_key] = [{
+            'id': overlay_id, 'name': 'segment', 'extendData': {'sourceInterval': '4h'},
+            'points': [{'dataIndex': 2006, 'value': daily['close']},
+                       {'dataIndex': 2007, 'value': daily['close'] * 1.001}],
+        }]
+        b.js('ChartSite.reload()')
+        b.wait(READY, 65)
+        b.check("""(() => {
+          const chart = ChartSite.getChart(), bars = chart.getDataList();
+          const overlay = chart.getOverlayById('overlay_1796282413988_1');
+          if (!overlay || overlay.isDrawing?.()) return false;
+          const p = overlay.points[0], n = bars.length;
+          if (n < 2018) return false; // A short fixture cannot catch reuse of index 2006.
+          const index = Number.isFinite(p.dataIndex) ? p.dataIndex : bars.findIndex(x => x.timestamp === p.timestamp);
+          return index !== 2006 && index >= n - 12 && index <= n + 12;
+        })()""", "Legacy 4h drawing stretched to bar 2006 instead of the daily chart's right edge")
+    finally:
+        if previous_mock is None:
+            b.mock_drawings.pop(gold_key, None)
+        else:
+            b.mock_drawings[gold_key] = previous_mock
+        b.js('ChartSite.reload()')
+        b.wait(READY, 65)
+        b.js('ChartSite.chooseSymbol(' + json.dumps(previous['symbol']) + ')')
+        b.wait(READY, 65)
+        b.js('ChartSite.setInterval(' + json.dumps(previous['interval']) + ')')
+        b.wait(READY, 65)
+        b.js('ChartSite.setDrawingMtfSync(' + json.dumps(previous['sync']) + ', {fromPrefsSync: true})')
+        b.wait(READY, 65)
+    print('TEST_SEARCH_MODAL_LONDON_SPOT_PASSED', flush=True)
+
+
 def test_global(b):
     b.call("Page.navigate", {"url": b.base + "/global"})
     b.wait("document.readyState === 'complete' && window.__v10WidgetConfigs?.length > 0", 65)
@@ -922,7 +1028,7 @@ def run(b):
     b.call("Page.navigate", {"url": b.base + "/"})
     b.wait(READY, 65)
     test_write_gate(b)
-    for test in (test_right_panel, test_subpanes, test_yaxis_wheel, test_zen, test_intervals, test_fib_and_path, test_mtf_drawing_sync_and_layout, test_preset_group_dblclick_rename, test_drawing_prefs_persistence, test_better_interface_a11y, test_global):
+    for test in (test_right_panel, test_subpanes, test_yaxis_wheel, test_zen, test_intervals, test_fib_and_path, test_mtf_drawing_sync_and_layout, test_preset_group_dblclick_rename, test_drawing_prefs_persistence, test_better_interface_a11y, test_search_modal_and_london_spot, test_global):
         test(b)
     b.settle(1)
     print("V10_ALL_ERRORS:", json.dumps(b.errors, ensure_ascii=False), flush=True)
