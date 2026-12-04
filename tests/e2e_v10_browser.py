@@ -840,8 +840,8 @@ def test_better_interface_a11y(b):
           {timestamp: bars[n - 5].timestamp, value: bars[n - 5].high},
         ],
       });
-      ChartSite.getChart().overrideOverlay({id, selected: true});
-      ChartSite.emitEvent('overlaySelected', {overlay: ChartSite.getChart().getOverlayById(id)});
+      const ov = ChartSite.getChart().getOverlayById(id);
+      ov?.onSelected?.({overlay: ov});
       return id;
     })()""")
     try:
