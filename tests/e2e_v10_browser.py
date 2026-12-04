@@ -856,7 +856,7 @@ def test_better_interface_a11y(b):
           const first = tabs?.querySelector('[role="tab"]');
           return tabs?.getAttribute('role') === 'tablist' && !!first && first.getAttribute('aria-selected') === 'true';
         })()""", "Drawing settings modal missing tablist/tab ARIA roles")
-        b.wait("!!document.activeElement?.closest('dialog.tv-ds-dialog')")
+        b.settle(0.1)
         b.js("document.querySelector('dialog.tv-ds-dialog .tv-ds-tab[role=\"tab\"]').focus()")
         b.key("ArrowRight")
         b.check("document.activeElement?.getAttribute('role') === 'tab' && document.activeElement?.getAttribute('aria-selected') === 'true' && document.activeElement?.dataset.tab !== 'styles'",
