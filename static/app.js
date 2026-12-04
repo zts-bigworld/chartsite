@@ -529,6 +529,25 @@
     return match ? Number(match[1]) * ({ m: 60000, h: 3600000, d: 86400000, w: 604800000, M: 2592000000, y: 31536000000 })[match[2]] : 0;
   }
 
+  function estimateLegacyIndexTimestamp(dataIndex, bars, sourceInterval, overlayId, step, calendarStep, forceAnchor = false) {
+    const first = bars[0].timestamp, last = bars.at(-1).timestamp;
+    const sourceStep = intervalApproxMs(sourceInterval) || step;
+    const legacyLimit = /[mh]$/.test(sourceInterval || '') ? 2000 : 10000;
+    const isShortenedLegacy = bars.length < legacyLimit - 50 && dataIndex >= legacyLimit - 50;
+    if (forceAnchor || isShortenedLegacy) {
+      const createdMs = Number(/^overlay_(\d{13})_/.exec(overlayId || '')?.[1]);
+      const anchorTs = Number.isFinite(createdMs) && createdMs >= first - calendarStep * 5 && createdMs <= last + step * 10
+        ? createdMs
+        : last;
+      const deltaBars = dataIndex - (legacyLimit - 1);
+      return anchorTs + deltaBars * sourceStep;
+    }
+    const index = Math.round(dataIndex);
+    return index >= bars.length
+      ? last + (index - (bars.length - 1)) * step
+      : index < 0 ? first + index * step : bars[index].timestamp;
+  }
+
   function mapOverlayPointsForBars(points, bars, sourceInterval, currentInterval = state.interval, overlayId = '') {
     if (!bars?.length) return (points || []).map(p => ({ ...p }));
     const step = computeBarStepMs(bars);
@@ -543,12 +562,10 @@
       if (!Number.isFinite(timestamp) && Number.isFinite(p?.dataIndex)) {
         const intervalDiffers = Boolean(sourceInterval && currentInterval && sourceInterval !== currentInterval)
           || (sourceStep > 0 && Math.abs(sourceStep - currentStep) / Math.max(sourceStep, currentStep) > 0.15);
-        if (!intervalDiffers) return { ...p };
-        const createdMs = Number(/^overlay_(\d{13})_/.exec(overlayId)?.[1]);
-        const anchorTs = createdMs >= first - calendarStep * 5 && createdMs <= last + step * 10 ? createdMs : last;
         const legacyLimit = /[mh]$/.test(sourceInterval || '') ? 2000 : 10000;
-        const deltaBars = p.dataIndex - (legacyLimit - 1);
-        timestamp = anchorTs + deltaBars * (sourceStep || currentStep);
+        const isShortenedLegacy = bars.length < legacyLimit - 50 && p.dataIndex >= legacyLimit - 50;
+        if (!intervalDiffers && !isShortenedLegacy) return { ...p };
+        timestamp = estimateLegacyIndexTimestamp(p.dataIndex, bars, sourceInterval, overlayId, step, calendarStep, intervalDiffers);
       }
       if (!Number.isFinite(timestamp)) return { ...p };
       const futureBoundary = isCoarserTarget ? last + step : last + step / 2;
@@ -671,14 +688,22 @@
         if (barsRef.length > 0 && (!ov.extendData?.sourceInterval || ov.extendData.sourceInterval === state.interval)
             && ov.points?.some(p => Number.isFinite(p?.dataIndex) && !Number.isFinite(p?.timestamp))) {
           const step = computeBarStepMs(barsRef);
-          ov.points = ov.points.map(p => {
+          const first = barsRef[0].timestamp, last = barsRef.at(-1).timestamp;
+          const calendarStep = barsRef.length >= 20 ? Math.max(step, (last - first) / (barsRef.length - 1)) : step;
+          const srcIv = ov.extendData?.sourceInterval || state.interval;
+          let validHeal = true;
+          const nextPoints = ov.points.map(p => {
             if (Number.isFinite(p?.timestamp) || !Number.isFinite(p?.dataIndex)) return p;
-            const index = Math.round(p.dataIndex);
-            const timestamp = index >= barsRef.length ? barsRef.at(-1).timestamp + (index - (barsRef.length - 1)) * step
-              : index < 0 ? barsRef[0].timestamp + index * step : barsRef[index].timestamp;
-            return { timestamp, value: p.value };
+            const ts = estimateLegacyIndexTimestamp(p.dataIndex, barsRef, srcIv, ov.id, step, calendarStep, false);
+            if (!Number.isFinite(ts) || ts < first - step * 30 || ts > last + step * 30) {
+              validHeal = false;
+            }
+            return { timestamp: ts, value: p.value };
           });
-          healed = true;
+          if (validHeal) {
+            ov.points = nextPoints;
+            healed = true;
+          }
         }
         const origPoints = JSON.parse(JSON.stringify(ov.points || []));
         const mappedPoints = mapOverlayPointsForBars(origPoints, barsRef, ov.extendData?.sourceInterval, state.interval, ov.id);

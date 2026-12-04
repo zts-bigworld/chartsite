@@ -102,6 +102,35 @@ async function anchorsAndRestore() {
   assert.deepEqual(plain(state.overlays[0].points), original);
   ctx.testHooks.restoreOverlays(chart, hourly);
   assert.deepEqual(plain(ctx.testHooks.strip(instances, true).points), original, 'anchors survive successive interval changes');
+
+  const previousInterval = state.interval;
+  const short4hLast = 1796371200000;
+  const short4h = Array.from({ length: 1250 }, (_, i) => ({ timestamp: short4hLast - (1249 - i) * 4 * hour }));
+  state.interval = '4h';
+  state.overlays = [{ id: 'overlay_1796282413988_1', name: 'segment',
+    points: [{ timestamp: 1795564800000, value: 3435 }, { dataIndex: 2006, value: 3694 }], extendData: { sourceInterval: '4h' } }];
+  ctx.testHooks.restoreOverlays(chart, short4h);
+  const healedTimestamp = state.overlays[0].points[1].timestamp;
+  assert.equal(healedTimestamp, 1796282413988 + 7 * 4 * hour, 'shortened history heals relative to the legacy right edge');
+  assert.ok(healedTimestamp >= short4hLast - 30 * 4 * hour && healedTimestamp <= short4hLast + 15 * 4 * hour,
+    'healed legacy point stays near the current right edge');
+  assert.equal(state.overlays[0].points[0].timestamp, 1795564800000, 'healing preserves existing timestamps');
+
+  const short4hPoint = CS.mapOverlayPointsForBars([{ dataIndex: 2006, value: 3694 }], short4h, '4h', '4h', 'overlay_1796282413988_1')[0];
+  assert.ok(short4hPoint.dataIndex >= short4h.length - 30 && short4hPoint.dataIndex <= short4h.length + 15,
+    'same-timeframe mapping places a shortened-history legacy index near the right edge');
+  const shortDaily = Array.from({ length: 6000 }, (_, i) => ({ timestamp: short4hLast - (5999 - i) * day }));
+  const shortDailyPoint = CS.mapOverlayPointsForBars([{ dataIndex: 2006, value: 3694 }], shortDaily, '4h', '1d', 'overlay_1796282413988_1')[0];
+  const shortDailyIndex = Number.isFinite(shortDailyPoint.dataIndex) ? shortDailyPoint.dataIndex
+    : shortDaily.findIndex(bar => bar.timestamp === shortDailyPoint.timestamp);
+  assert.ok(shortDailyIndex >= shortDaily.length - 12 && shortDailyIndex <= shortDaily.length + 12,
+    'daily mapping keeps the shortened-history legacy point near the right edge');
+
+  state.overlays = [{ id: 'overlay_bad', name: 'segment', points: [{ dataIndex: 99999, value: 3000 }], extendData: { sourceInterval: '4h' } }];
+  ctx.testHooks.restoreOverlays(chart, short4h);
+  assert.deepEqual(plain(state.overlays[0].points), [{ dataIndex: 99999, value: 3000 }],
+    'outlandish legacy indices never persist a guessed future timestamp');
+  state.interval = previousInterval;
   await CS.setDrawingMtfSync(false, { fromPrefsSync: true });
   assert.equal(CS.getDrawingMtfSync(), false, 'server preference can apply before catalog loads');
 }
