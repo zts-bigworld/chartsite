@@ -896,7 +896,7 @@ def test_search_modal_and_london_spot(b):
     b.wait("!document.getElementById('symbolSearchBackdrop').hidden")
     b.click('.search-market-pill[data-market="all"]')
     b.js("document.getElementById('globalSymbolQuery').focus()")
-    b.check("""(() => {
+    b.wait("""(() => {
       const input = document.getElementById('globalSymbolQuery');
       const field = getComputedStyle(input.closest('.search-field'));
       const probe = document.createElement('div');
@@ -906,7 +906,7 @@ def test_search_modal_and_london_spot(b):
       probe.remove();
       return getComputedStyle(input).outlineStyle === 'none' && field.boxShadow !== 'none' &&
         parseFloat(field.borderTopWidth) > 0 && field.borderTopColor === expected;
-    })()""", "Search input must have one visible parent focus ring")
+    })()""", 5)
     b.call('Input.insertText', {'text': '伦敦金'})
     b.wait("!document.querySelector('.search-clear-btn').hidden && document.querySelectorAll('.search-result').length > 0")
     b.check("""(() => {
