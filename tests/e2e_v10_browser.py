@@ -648,6 +648,7 @@ def test_mtf_drawing_sync_and_layout(b):
       const futureTs = bars[n - 1].timestamp + 5 * 86400000;
       const pathId = ChartSite.addOverlayProgrammatic({
         name: 'tvPath',
+        extendData: { e2eTag: 'v10_mtf_path' },
         points: [
           {timestamp: pA.timestamp, value: pA.low},
           {timestamp: pB.timestamp, value: pB.high},
@@ -656,6 +657,7 @@ def test_mtf_drawing_sync_and_layout(b):
       });
       const segId = ChartSite.addOverlayProgrammatic({
         name: 'segment',
+        extendData: { e2eTag: 'v10_mtf_seg' },
         points: [
           {timestamp: pB.timestamp, value: pB.low},
           {timestamp: futureTs, value: pC.close},
@@ -688,8 +690,8 @@ def test_mtf_drawing_sync_and_layout(b):
           const minLow = Math.min(...bars.map(x => x.low)), maxHigh = Math.max(...bars.map(x => x.high));
           if (yRange.to < minLow || yRange.from > maxHigh) return false;
           const overlays = ChartSite.getState().overlays;
-          const path = overlays.find(o => o.name === 'tvPath');
-          const seg = overlays.find(o => o.name === 'segment');
+          const path = overlays.find(o => o.extendData?.e2eTag === 'v10_mtf_path');
+          const seg = overlays.find(o => o.extendData?.e2eTag === 'v10_mtf_seg');
           if (!path || !seg) return false;
           const pathInst = chart.getOverlayById(path.id);
           return !!pathInst && !pathInst.isDrawing();
@@ -698,8 +700,8 @@ def test_mtf_drawing_sync_and_layout(b):
         b.wait(f"ChartSite.getState().interval === '1d' && ({READY})", 65)
         b.settle(0.35)
         b.check(f"""(() => {{
-          const seg = ChartSite.getState().overlays.find(o => o.name === 'segment');
-          const path = ChartSite.getState().overlays.find(o => o.name === 'tvPath');
+          const seg = ChartSite.getState().overlays.find(o => o.extendData?.e2eTag === 'v10_mtf_seg');
+          const path = ChartSite.getState().overlays.find(o => o.extendData?.e2eTag === 'v10_mtf_path');
           const pathInst = path && ChartSite.getChart().getOverlayById(path.id);
           return !!seg && Math.abs(seg.points[1].timestamp - {ids['futureTs']}) <= 2 * 86400000 &&
             !!pathInst && !pathInst.isDrawing();
@@ -707,7 +709,7 @@ def test_mtf_drawing_sync_and_layout(b):
     finally:
         b.js("""(() => {
           for (const ov of ChartSite.getState().overlays.slice()) {
-            if (ov.name === 'tvPath' || ov.name === 'segment') ChartSite.removeOverlayById(ov.id);
+            if (ov.extendData?.e2eTag === 'v10_mtf_path' || ov.extendData?.e2eTag === 'v10_mtf_seg') ChartSite.removeOverlayById(ov.id);
           }
           ChartSite.scheduleSave(true);
         })()""")
@@ -760,6 +762,7 @@ def test_drawing_prefs_persistence(b):
       const n = bars.length;
       const id = ChartSite.addOverlayProgrammatic({
         name: 'tvPath',
+        extendData: { e2eTag: 'v10_prefs_path' },
         points: [
           {timestamp: bars[n - 20].timestamp, value: bars[n - 20].low},
           {timestamp: bars[n - 10].timestamp, value: bars[n - 10].high},
@@ -807,7 +810,7 @@ def test_drawing_prefs_persistence(b):
         b.js("""(() => {
           ChartSite.drawingToolbar.cancelTool();
           for (const ov of ChartSite.getState().overlays.slice()) {
-            if (ov.name === 'tvPath') ChartSite.removeOverlayById(ov.id);
+            if (ov.extendData?.e2eTag === 'v10_prefs_path') ChartSite.removeOverlayById(ov.id);
           }
           ChartSite.scheduleSave(true);
           localStorage.removeItem('chartsite.drawingDefaults.v1');
