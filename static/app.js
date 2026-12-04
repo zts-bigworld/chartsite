@@ -103,6 +103,9 @@
     return true;
   }
 
+  const DRAWING_MTF_SYNC_KEY = 'chartsite.drawingMtfSync.v1';
+  const mappedPointSnapshots = new Map();
+  const drawingWrites = new Map();
   const state = {
     symbols: [],
     totalCatalogCount: 0,
@@ -114,6 +117,7 @@
     tool: null,
     chart: null,
     saveTimers: new Map(),
+    drawingMtfSync: readStored(DRAWING_MTF_SYNC_KEY, true) !== false,
     request: 0,
     ready: false,
     watermarkObserver: null,
@@ -462,14 +466,15 @@
       chartEl.classList.toggle('cursor-dot', state.crosshairMode === 'dot');
       chartEl.classList.toggle('cursor-arrow', state.crosshairMode === 'arrow');
     }
-    chart.applyNewData(displayBars());
+    const bars = displayBars();
+    chart.applyNewData(bars);
     // default bar spacing shows only ~170 bars; 3px gives ~370, better for daily review
     try { chart.setBarSpace(3); } catch (e) { /* older build */ }
     state.chart = chart;
     window.ChartSite.indicators?.attach(chart, state.interval, decimals);
     window.ChartSite.priceAxis?.attach(chart);
     subscribe(chart);
-    restoreOverlays(chart);
+    restoreOverlays(chart, bars);
     syncOverlayVisibility();
     updateWatermark(chart);
     state.watermarkObserver = new ResizeObserver(() => updateWatermark(chart));
@@ -493,18 +498,59 @@
     return !o || o.groupId === 'transient' || o.groupId === 'alert_lines' || o.name === 'tvRuler';
   }
 
-  function strip(o) {
-    const out = {
-      id: o.id,
-      name: o.name,
-      points: (o.points || []).map((p) => {
-        const pt = { timestamp: p.timestamp, value: p.value };
-        if ((pt.timestamp === undefined || pt.timestamp === null) && p.dataIndex != null) {
-          pt.dataIndex = p.dataIndex;
-        }
-        return pt;
-      }),
-    };
+  function computeBarStepMs(bars) {
+    const steps = [];
+    for (let i = Math.max(1, bars.length - 59); i < bars.length; i++) {
+      const step = bars[i].timestamp - bars[i - 1].timestamp;
+      if (step > 0 && Number.isFinite(step)) steps.push(step);
+    }
+    steps.sort((a, b) => a - b);
+    return steps.length
+      ? (steps[Math.floor(steps.length / 2)] + steps[Math.floor((steps.length - 1) / 2)]) / 2
+      : 86400000;
+  }
+
+  function mapOverlayPointsForBars(points, bars) {
+    if (!bars?.length) return (points || []).map(p => ({ ...p }));
+    const step = computeBarStepMs(bars);
+    const first = bars[0].timestamp, last = bars.at(-1).timestamp;
+    return (points || []).map(p => {
+      const { timestamp, value } = p || {};
+      if (!Number.isFinite(timestamp)) return { ...p };
+      if (timestamp < first - step / 2) return { dataIndex: Math.round((timestamp - first) / step), value };
+      if (timestamp > last + step / 2) return { dataIndex: bars.length - 1 + Math.round((timestamp - last) / step), value };
+      let lo = 0, hi = bars.length - 1;
+      while (lo < hi) {
+        const mid = Math.ceil((lo + hi) / 2);
+        if (bars[mid].timestamp <= timestamp) lo = mid;
+        else hi = mid - 1;
+      }
+      return { timestamp: bars[lo].timestamp, value };
+    });
+  }
+
+  function copyPoints(points) {
+    return (points || []).map(({ timestamp, dataIndex, value }) => ({
+      ...(Number.isFinite(timestamp) ? { timestamp } : Number.isFinite(dataIndex) ? { dataIndex } : {}),
+      value,
+    }));
+  }
+
+  function strip(o, fromChart = false) {
+    const snap = fromChart === true ? mappedPointSnapshots.get(o.id) : null;
+    const bars = snap?.barsRef || (fromChart === true ? displayBars() : []);
+    const mappedPoints = copyPoints(o.points);
+    // A rendered candle is a display anchor. Keep the saved timestamp until its point moves.
+    const points = mappedPoints.map((p, i) => {
+      const prev = snap?.mappedPoints[i];
+      if (prev && snap.origPoints[i] && prev.timestamp === p.timestamp && prev.dataIndex === p.dataIndex &&
+          (prev.value === p.value || Math.abs(prev.value - p.value) <= 1e-9)) return { ...snap.origPoints[i] };
+      if (Number.isFinite(p.timestamp) || !Number.isFinite(p.dataIndex) || !bars.length) return p;
+      const index = Math.round(p.dataIndex);
+      return { timestamp: bars[index]?.timestamp ?? bars[0].timestamp + index * computeBarStepMs(bars), value: p.value };
+    });
+    if (fromChart === true) mappedPointSnapshots.set(o.id, { origPoints: points, mappedPoints, barsRef: bars });
+    const out = { id: o.id, name: o.name, points };
     if (o.lock) out.lock = true;
     if (o.visible === false) out.visible = false;
     if (o.mode && o.mode !== 'normal') out.mode = o.mode;
@@ -524,7 +570,7 @@
       const isExisting = state.overlays.some((x) => x.id === overlay.id);
       pushDrawingUndo();
       state.overlays = state.overlays.filter((x) => x.id !== overlay.id);
-      state.overlays.push(strip(overlay));
+      state.overlays.push(strip(overlay, true));
       scheduleSave();
       emitEvent(isExisting ? 'overlayChanged' : 'overlayDrawEnd', { overlay });
     };
@@ -553,6 +599,7 @@
         }
         pushDrawingUndo();
         state.overlays = state.overlays.filter((x) => x.id !== overlay.id);
+        mappedPointSnapshots.delete(overlay.id);
         if (state.selectedOverlay === overlay.id) state.selectedOverlay = null;
         scheduleSave();
         emitEvent('overlayRemoved', { overlay });
@@ -560,14 +607,17 @@
     };
   }
 
-  function restoreOverlays(chart) {
+  function restoreOverlays(chart, barsRef = displayBars()) {
+    mappedPointSnapshots.clear();
     for (const ov of state.overlays) {
       try {
+        const origPoints = JSON.parse(JSON.stringify(ov.points || []));
+        const mappedPoints = mapOverlayPointsForBars(origPoints, barsRef);
         const spec = {
           id: ov.id,
           groupId: 'tv_drawings',
           name: ov.name,
-          points: (ov.points || []).map((point) => ({ ...point })),
+          points: mappedPoints.map(p => ({ ...p })),
           lock: Boolean(ov.lock),
           visible: ov.visible !== false,
           mode: ov.mode || 'normal',
@@ -575,7 +625,23 @@
         };
         if (ov.styles) spec.styles = JSON.parse(JSON.stringify(ov.styles));
         if (ov.extendData !== undefined) spec.extendData = JSON.parse(JSON.stringify(ov.extendData));
-        ov.id = chart.createOverlay(spec);
+        const create = points => {
+          const id = chart.createOverlay({ ...spec, points });
+          if (typeof id !== 'string' || !id || !chart.getOverlayById(id)) throw new Error('Invalid overlay ID');
+          return id;
+        };
+        let id;
+        try {
+          id = create(spec.points);
+        } catch (error) {
+          if (!barsRef.length || !mappedPoints.some(p => Number.isFinite(p.dataIndex))) throw error;
+          id = create(mappedPoints.map(p => Number.isFinite(p.dataIndex) ? {
+            timestamp: barsRef[Math.max(0, Math.min(barsRef.length - 1, Math.round(p.dataIndex)))].timestamp,
+            value: p.value,
+          } : { ...p }));
+        }
+        ov.id = id;
+        mappedPointSnapshots.set(id, { origPoints, mappedPoints: copyPoints(chart.getOverlayById(id).points), barsRef });
       } catch (e) {
         console.warn('restore overlay failed', ov.name, e);
       }
@@ -1005,13 +1071,17 @@
     select.value = state.symbol;
   }
 
+  let symbolChoiceRequest = 0, intervalChoiceRequest = 0;
   async function chooseSymbol(symbol) {
     if (!symbol || symbol === state.symbol) return;
+    const choice = ++symbolChoiceRequest;
     if (!state.symbols.some((s) => s.symbol === symbol)) {
       await ensureSymbols([symbol]);
     }
     if (symbol === state.symbol || !state.symbols.some((s) => s.symbol === symbol)) return;
-    if (state.ready) scheduleSave(true);
+    if (choice !== symbolChoiceRequest) return;
+    if (!await flushPendingDrawingSave() || choice !== symbolChoiceRequest) return;
+    intervalChoiceRequest++;
     state.ready = false;
     state.bars = [];
     state.symbol = symbol;
@@ -1036,12 +1106,14 @@
     return state.symbols.find((s) => s.symbol === state.symbol);
   }
 
-  function setIntervalValue(iv) {
+  async function setIntervalValue(iv) {
     const parsed = parseInterval(iv);
     if (!parsed || !supportsInterval(currentSymbol(), parsed.canonical)) {
       setStatus('当前品种不支持该时间周期', true); return Promise.resolve();
     }
     if (state.interval === parsed.canonical) return Promise.resolve();
+    const choice = ++intervalChoiceRequest;
+    if (!await flushPendingDrawingSave() || choice !== intervalChoiceRequest) return;
     state.interval = parsed.canonical;
     state.customBars = null;
     renderIntervals();
@@ -1127,7 +1199,7 @@
     if (!state.ready || !state.chart) return;
     state.tool = name;
     renderChips();
-    state.chart.createOverlay({ name, ...overlayEvents(state.chart) });
+    state.chart.createOverlay({ name, groupId: 'tv_drawings', ...overlayEvents(state.chart) });
     setTimeout(() => { state.tool = null; renderChips(); }, 400);
   }
 
@@ -1136,6 +1208,7 @@
     pushDrawingUndo();
     state.overlays = [];
     initChart();
+    emitEvent('overlayRemoved', { overlay: null });
     await scheduleSave(true);
   }
 
@@ -1160,7 +1233,7 @@
       const query = 'symbol=' + encodeURIComponent(sym.symbol) + '&interval=' + encodeURIComponent(interval);
       const [data, dw] = await Promise.all([
         api('/api/klines?' + query + '&limit=' + limit),
-        api('/api/drawings?' + query),
+        api('/api/drawings?' + query + (state.drawingMtfSync ? '&sync=1' : '')),
       ]);
       if (request !== state.request) return;
       state.bars = data.bars;
@@ -1201,26 +1274,78 @@
     el.className = isErr ? 'status err' : 'status';
   }
 
+  async function flushPendingDrawingSave() {
+    if (!state.ready && !state.saveTimers.size) return true;
+    do {
+      if (await scheduleSave(true) === false) return false;
+    } while (state.ready && state.saveTimers.size);
+    return true;
+  }
+
   function scheduleSave(immediate) {
-    const key = state.symbol + '/' + state.interval;
+    const { symbol, interval, drawingMtfSync: sync } = state;
+    const key = symbol + '/' + (sync ? '__all__' : interval);
     clearTimeout(state.saveTimers.get(key));
-    const payload = { symbol: state.symbol, interval: state.interval, overlays: state.overlays.map(strip) };
-    const run = async () => {
+    const payload = { symbol, interval: sync ? '__all__' : interval, sync, overlays: state.overlays.map(strip) };
+    const isCurrent = () => state.symbol === symbol && state.interval === interval && state.drawingMtfSync === sync;
+    const run = () => {
       state.saveTimers.delete(key);
-      try {
-        await api('/api/drawings', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(payload),
-        });
-        if (state.symbol === payload.symbol && state.interval === payload.interval) setStatus(`已保存 ${payload.overlays.length} 条画线`);
-      } catch (e) {
-        if (state.symbol === payload.symbol && state.interval === payload.interval) setStatus('画线保存失败', true);
-      }
+      const write = (drawingWrites.get(key) || Promise.resolve()).then(async () => {
+        try {
+          await api('/api/drawings', { method: 'POST', body: JSON.stringify(payload) });
+          if (isCurrent()) setStatus('已保存 ' + payload.overlays.length + ' 条画线');
+          return true;
+        } catch (e) {
+          if (isCurrent()) setStatus('画线保存失败', true);
+          return false;
+        }
+      });
+      drawingWrites.set(key, write);
+      return write.finally(() => { if (drawingWrites.get(key) === write) drawingWrites.delete(key); });
     };
-    if (immediate) return run();
+    if (immediate) return state.ready || state.saveTimers.has(key) ? run() : drawingWrites.get(key);
     state.saveTimers.set(key, setTimeout(run, 700));
-    return Promise.resolve();
+  }
+
+  let drawingSyncRequest = 0;
+  function getDrawingMtfSync() { return state.drawingMtfSync; }
+
+  async function setDrawingMtfSync(enabled) {
+    enabled = Boolean(enabled);
+    const request = ++drawingSyncRequest;
+    if (enabled === state.drawingMtfSync) return;
+    if (!await flushPendingDrawingSave() || request !== drawingSyncRequest) return;
+    const { symbol, interval } = state;
+    const chartRequest = state.request;
+    const query = new URLSearchParams({ symbol, interval });
+    if (enabled) query.set('sync', '1');
+    try {
+      const data = await api('/api/drawings?' + query);
+      if (request !== drawingSyncRequest) return;
+      if (state.saveTimers.size && !await flushPendingDrawingSave()) return;
+      if (request !== drawingSyncRequest) return;
+      if (chartRequest !== state.request) return setDrawingMtfSync(enabled);
+      state.drawingMtfSync = enabled;
+      storeSetting(DRAWING_MTF_SYNC_KEY, enabled);
+      if (state.ready && state.chart) {
+        state.ready = false;
+        try {
+          state.chart.removeOverlay({ groupId: 'tv_drawings' });
+          state.overlays = data.overlays || [];
+          state.selectedOverlay = null;
+          state.undo = []; state.redo = []; updateUndoButtons();
+          restoreOverlays(state.chart);
+        } finally { state.ready = true; }
+        syncOverlayVisibility();
+        emitEvent('overlayDeselected', { overlay: null });
+      } else if (symbol) {
+        reload();
+      }
+      emitEvent('drawingMtfSyncChanged', { enabled });
+      setStatus(enabled ? '已开启多周期同步画图' : '已切换为单周期独立画图');
+    } catch (e) {
+      if (request === drawingSyncRequest) setStatus('切换画线同步失败：' + e.message, true);
+    }
   }
 
   /* Workspace controls and the stable extension contract. */
@@ -1289,7 +1414,7 @@
     to.push(JSON.stringify(state.overlays.map(strip)));
     state.overlays = JSON.parse(from.pop());
     state.selectedOverlay = null;
-    initChart(); updateUndoButtons(); emitEvent('overlayDeselected', { overlay: null }); await scheduleSave(true);
+    initChart(); updateUndoButtons(); emitEvent('overlayDeselected', { overlay: null }); emitEvent('overlayChanged', {}); await scheduleSave(true);
   }
   function setCrosshairMode(mode) {
     const next = ['crosshair', 'dot', 'arrow'].includes(mode) ? mode : 'crosshair';
@@ -1560,9 +1685,9 @@
 
   /* ---- C3a: Period Visibility Engine ---- */
   function syncOverlayVisibility() {
-    if (!state.ready || !state.chart) return;
+    if (!state.chart) return;
     const iv = state.interval || '1d';
-    const unit = /M$|y$/i.test(iv) ? 'M' : iv.replace(/^\d+/, '');
+    const unit = /[My]$/.test(iv) ? 'M' : iv.replace(/^\d+/, '');
     for (const ov of state.overlays) {
       const vis = ov.extendData?.visibility;
       if (!vis || typeof vis !== 'object' || Array.isArray(vis)) continue;
@@ -1657,6 +1782,8 @@
     getActiveSymbol: () => state.symbol,
     getPriceDecimals: () => priceDecimalsFor(currentSymbol()),
     getDisplayBars: displayBars,
+    getDrawingMtfSync, setDrawingMtfSync, mapOverlayPointsForBars,
+    getOverlays: () => state.overlays.map(strip),
     getCrosshairMode: () => state.crosshairMode,
     setCrosshairMode,
     clearAllDrawings: clearDrawings,
@@ -1668,7 +1795,7 @@
       if (inst && !isTransientOverlay(inst)) {
         pushDrawingUndo();
         state.overlays = state.overlays.filter((x) => x.id !== id);
-        state.overlays.push(strip(inst));
+        state.overlays.push(strip(inst, true));
         scheduleSave();
         emitEvent('overlayDrawEnd', { overlay: inst });
       }
@@ -1678,12 +1805,19 @@
       if (!state.ready || !state.chart || !id) return false;
       const prev = state.chart.getOverlayById(id);
       if (!prev || isTransientOverlay(prev)) return false;
+      const saved = state.overlays.find(ov => ov.id === id);
       pushDrawingUndo();
       state.chart.overrideOverlay({ id, ...patch });
       const next = state.chart.getOverlayById(id);
       if (next) {
         state.overlays = state.overlays.filter((x) => x.id !== id);
-        state.overlays.push(strip(next));
+        const updated = strip(next, true);
+        if (saved && patch.visible === undefined) {
+          if (saved.visible === false) updated.visible = false;
+          else delete updated.visible;
+        }
+        state.overlays.push(updated);
+        syncOverlayVisibility();
         scheduleSave();
         emitEvent('overlayChanged', { overlay: next });
       }
@@ -1709,6 +1843,7 @@
       pushDrawingUndo();
       state.overlays = state.overlays.map((ov) => ({ ...ov, visible: Boolean(visible) }));
       state.chart.overrideOverlay({ groupId: 'tv_drawings', visible: Boolean(visible) });
+      syncOverlayVisibility();
       scheduleSave();
       emitEvent('overlayChanged', {});
     },

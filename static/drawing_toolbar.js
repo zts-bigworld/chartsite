@@ -756,8 +756,18 @@
     }
   }
 
+  function syncFlyoutTriggers() {
+    sidebarEl?.querySelectorAll('.tv-lb-caret').forEach(caret => {
+      const item = caret.closest('.tv-lb-item');
+      const open = item.querySelector('.tv-lb-btn').dataset.flyoutId === ui.flyoutOpen;
+      item.classList.toggle('flyout-open', open);
+      caret.setAttribute('aria-expanded', String(open));
+    });
+  }
+
   function closeFlyout() {
     ui.flyoutOpen = null;
+    syncFlyoutTriggers();
     if (flyoutEl) {
       flyoutEl.hidden = true;
       flyoutEl.replaceChildren();
@@ -771,7 +781,7 @@
     pickBtn.type = 'button';
     pickBtn.className = 'tv-flyout-btn' + (on ? ' on' : '');
     if (dataKey) pickBtn.dataset.tool = dataKey;
-    pickBtn.innerHTML = `<span class="tv-flyout-ic">${D.iconSvg(icon, 18)}</span>`;
+    pickBtn.innerHTML = `<span class="tv-flyout-ic">${D.iconSvg(icon, 22)}</span>`;
     const name = document.createElement('span');
     name.className = 'tv-flyout-label';
     name.textContent = label;
@@ -791,7 +801,7 @@
       starBtn.className = 'tv-flyout-star' + (isFav ? ' on' : '');
       starBtn.title = isFav ? '从收藏栏移除' : '添加到浮动收藏栏';
       starBtn.setAttribute('aria-label', starBtn.title);
-      starBtn.innerHTML = D.iconSvg('star', 16);
+      starBtn.innerHTML = D.iconSvg('star', 22);
       starBtn.onclick = (ev) => {
         ev.stopPropagation();
         toggleFavorite(starKey);
@@ -909,7 +919,7 @@
       delSel.type = 'button';
       delSel.className = 'tv-flyout-btn';
       delSel.disabled = !selId;
-      delSel.innerHTML = `${D.iconSvg('trash', 16)}<span>移除选中绘图</span>`;
+      delSel.innerHTML = `${D.iconSvg('trash', 22)}<span>移除选中绘图</span>`;
       delSel.onclick = () => {
         if (selId) CS.removeOverlayById(selId);
         closeFlyout();
@@ -917,7 +927,7 @@
       const delAll = document.createElement('button');
       delAll.type = 'button';
       delAll.className = 'tv-flyout-btn danger';
-      delAll.innerHTML = `${D.iconSvg('trash', 16)}<span>移除全部绘图</span>`;
+      delAll.innerHTML = `${D.iconSvg('trash', 22)}<span>移除全部绘图</span>`;
       delAll.onclick = () => {
         closeFlyout();
         CS.clearAllDrawings();
@@ -948,6 +958,13 @@
     }
 
     flyoutEl.hidden = false;
+    syncFlyoutTriggers();
+    positionFlyout(anchor);
+    flyoutEl.scrollTop = keepScroll;
+  }
+
+  function positionFlyout(anchor = sidebarEl?.querySelector('[data-flyout-id="' + ui.flyoutOpen + '"]')) {
+    if (!ui.flyoutOpen || !anchor || flyoutEl.hidden) return;
     const ar = anchor.getBoundingClientRect();
     const maxH = Math.max(160, window.innerHeight - 58);
     flyoutEl.style.maxHeight = `${maxH}px`;
@@ -955,7 +972,6 @@
     const fw = flyoutEl.offsetWidth || 240;
     flyoutEl.style.left = `${Math.max(4, Math.min(ar.right + 4, window.innerWidth - fw - 8))}px`;
     flyoutEl.style.top = `${Math.max(48, Math.min(ar.top - 4, window.innerHeight - fh - 8))}px`;
-    flyoutEl.scrollTop = keepScroll;
   }
 
   /* ---------------- render Left Sidebar ---------------- */
@@ -975,7 +991,7 @@
       btn.className = 'tv-lb-btn' + (active ? ' on' : '');
       btn.title = title;
       btn.setAttribute('aria-label', title);
-      btn.innerHTML = D.iconSvg(iconKey, 22);
+      btn.innerHTML = D.iconSvg(iconKey, 26);
       if (flyoutId) btn.dataset.flyoutId = flyoutId;
       btn.onclick = onClick;
       wrap.append(btn);
@@ -992,9 +1008,23 @@
         caret.className = 'tv-lb-caret';
         caret.title = `${title}菜单`;
         caret.setAttribute('aria-label', caret.title);
+        caret.innerHTML = '<svg width="9" height="9" viewBox="0 0 9 9" aria-hidden="true"><path d="M9 1v8H1Z" fill="currentColor"/></svg>';
+        caret.setAttribute('aria-haspopup', 'true');
+        caret.addEventListener('pointerdown', ev => ev.stopPropagation());
         caret.onclick = (ev) => {
           ev.stopPropagation();
+          ev.preventDefault();
           onCaret?.(btn);
+        };
+        caret.onkeydown = (ev) => {
+          if (!['Enter', ' ', 'ArrowRight'].includes(ev.key)) return;
+          ev.preventDefault();
+          ev.stopPropagation();
+          if (!ev.repeat) caret.click();
+        };
+        btn.oncontextmenu = (ev) => {
+          ev.preventDefault();
+          openFlyout(flyoutId, btn);
         };
         wrap.append(caret);
       }
@@ -1076,6 +1106,16 @@
       },
     }));
 
+    const mtfSync = CS.getDrawingMtfSync?.() ?? true;
+    sidebarEl.append(makeBtn('mtfSync', mtfSync
+      ? '多周期同步画图：已开启（画线跨时间周期共享）'
+      : '多周期同步画图：已关闭（仅当前周期独立保存）', {
+      active: mtfSync,
+      badge: mtfSync ? '多' : '',
+      onClick: () => CS.setDrawingMtfSync?.(!CS.getDrawingMtfSync?.()),
+    }));
+    sidebarEl.lastElementChild.querySelector('button').setAttribute('aria-pressed', String(mtfSync));
+
     // 7. Lock All Drawings
     sidebarEl.append(makeBtn(ui.allLocked ? 'lockClosed' : 'lockOpen', ui.allLocked ? '解锁所有绘图' : '锁定所有绘图', {
       active: ui.allLocked,
@@ -1138,15 +1178,17 @@
     more.className = 'tv-lb-more';
     more.title = '更多工具';
     more.setAttribute('aria-label', '向下滚动查看更多工具');
-    more.innerHTML = D.iconSvg('chevronDown', 16);
+    more.innerHTML = D.iconSvg('chevronDown', 18);
     more.onclick = () => sidebarEl.scrollBy({ top: Math.max(96, sidebarEl.clientHeight * 0.6), behavior: 'smooth' });
     sidebarEl.append(more);
     sidebarEl.scrollTop = prevScroll;
+    syncFlyoutTriggers();
     syncSidebarScrollHint();
   }
 
   function syncSidebarScrollHint() {
     if (!sidebarEl) return;
+    positionFlyout();
     const more = sidebarEl.querySelector('.tv-lb-more');
     if (!more) return;
     const overflow = sidebarEl.scrollHeight - sidebarEl.clientHeight;
@@ -1192,7 +1234,7 @@
     const grip = document.createElement('div');
     grip.className = 'tv-fav-grip';
     grip.title = '拖动收藏栏';
-    grip.innerHTML = D.iconSvg('grip', 16);
+    grip.innerHTML = D.iconSvg('grip', 18);
     grip.addEventListener('pointerdown', (ev) => {
       if (ev.button !== 0) return;
       ev.preventDefault();
@@ -1233,7 +1275,7 @@
       pill.setAttribute('aria-label', pill.title);
       pill.setAttribute('aria-expanded', 'false');
       pill.onclick = () => setFavCollapsed(false);
-      pill.innerHTML = D.iconSvg('star', 14);
+      pill.innerHTML = D.iconSvg('star', 16);
       const count = document.createElement('span');
       count.textContent = String(ui.favTools.length);
       pill.append(count);
@@ -1250,7 +1292,7 @@
         btn.title = meta.label;
         btn.setAttribute('aria-label', meta.label);
         btn.dataset.tool = toolKey;
-        btn.innerHTML = D.iconSvg(toolKey, 18);
+        btn.innerHTML = D.iconSvg(toolKey, 23);
         btn.onclick = () => armTool(toolKey);
         tools.append(btn);
       }
@@ -1264,7 +1306,7 @@
     toggle.title = ui.favCollapsed ? '展开收藏工具栏' : '收起收藏工具栏';
     toggle.setAttribute('aria-label', toggle.title);
     toggle.setAttribute('aria-expanded', String(!ui.favCollapsed));
-    toggle.innerHTML = window.ChartSiteIcons.svg(ui.favCollapsed ? 'chevronRight' : 'chevronLeft', 18);
+    toggle.innerHTML = window.ChartSiteIcons.svg(ui.favCollapsed ? 'chevronRight' : 'chevronLeft', 20);
     toggle.onclick = () => setFavCollapsed(!ui.favCollapsed);
     favBarEl.append(divider(), toggle);
 
@@ -1727,21 +1769,21 @@
     // ⋮⋮ Drag handle
     const dragHandle = document.createElement('div');
     dragHandle.className = 'tv-sb-drag';
-    dragHandle.innerHTML = D.iconSvg('grip', 14);
+    dragHandle.innerHTML = D.iconSvg('grip', 20);
     dragHandle.title = '拖动';
     styleBarEl.append(dragHandle);
 
     // ▤ Template
     const tplBtn = document.createElement('button'); tplBtn.type = 'button';
     tplBtn.className = 'tv-sb-icon tv-sb-tpl'; tplBtn.title = '模板';
-    tplBtn.innerHTML = D.iconSvg('template', 15) + '<svg class="tv-sb-caret" width="10" height="10" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m2.5 4.5 3.5 3.5 3.5-3.5"/></svg>';
+    tplBtn.innerHTML = D.iconSvg('template', 20) + '<svg class="tv-sb-caret" width="10" height="10" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m2.5 4.5 3.5 3.5 3.5-3.5"/></svg>';
     tplBtn.onclick = () => _openSbTplMenu(tplBtn, selId, ov);
     styleBarEl.append(tplBtn, _sbDiv());
 
     // 🖊 Line color
     const lineColorBtn = document.createElement('button'); lineColorBtn.type = 'button';
     lineColorBtn.className = 'tv-sb-color-btn'; lineColorBtn.title = '线条颜色';
-    lineColorBtn.innerHTML = `<span class="tv-sb-btn-icon">${D.iconSvg('edit', 13)}</span><span class="tv-sb-btn-strip" style="background:${D.normalizeHex(st.color, '#2962ff')}"></span>`;
+    lineColorBtn.innerHTML = `<span class="tv-sb-btn-icon">${D.iconSvg('edit', 20)}</span><span class="tv-sb-btn-strip" style="background:${D.normalizeHex(st.color, '#2962ff')}"></span>`;
     lineColorBtn.onclick = () => _openColorPop(lineColorBtn, st.color || '#2962ff', (c) => {
       const cur = CS.getChart()?.getOverlayById(selId);
       if (cur) CS.updateOverlay(selId, buildStylePatch(cur, FIB_N.has(name) ? { color: c, singleColor: c, useSingleColor: true } : { color: c }));
@@ -1787,7 +1829,7 @@
     const lsBtn = document.createElement('button'); lsBtn.type = 'button';
     lsBtn.className = 'tv-sb-icon'; lsBtn.title = '线型';
     lsBtn.setAttribute('aria-label', '线型');
-    lsBtn.innerHTML = D.iconSvg(st.lineStyle === 'dashed' ? 'lineDashed' : st.lineStyle === 'dotted' ? 'lineDotted' : 'lineSolid', 18);
+    lsBtn.innerHTML = D.iconSvg(st.lineStyle === 'dashed' ? 'lineDashed' : st.lineStyle === 'dotted' ? 'lineDotted' : 'lineSolid', 20);
     lsBtn.onclick = () => _openLineStylePop(lsBtn, selId, st);
     styleBarEl.append(widthBtn, lsBtn, _sbDiv());
 
@@ -1805,14 +1847,14 @@
     // ⚙ Settings
     const settingsBtn = document.createElement('button'); settingsBtn.type = 'button';
     settingsBtn.className = 'tv-sb-icon'; settingsBtn.title = '设置';
-    settingsBtn.innerHTML = D.iconSvg('settings', 15);
+    settingsBtn.innerHTML = D.iconSvg('settings', 20);
     settingsBtn.onclick = () => window.ChartSiteDrawingSettings?.open(selId);
     styleBarEl.append(settingsBtn);
 
     // ⏰+ Alert
     const alertBtn = document.createElement('button'); alertBtn.type = 'button';
     alertBtn.className = 'tv-sb-icon'; alertBtn.title = '设置警报';
-    alertBtn.innerHTML = D.iconSvg('alert', 15);
+    alertBtn.innerHTML = D.iconSvg('alert', 20);
     alertBtn.onclick = () => {
       const price = ov.points?.[0]?.value ?? ov.extendData?.price ?? null;
       if (price != null) CS.openAlertWithPrice?.(price);
@@ -1823,19 +1865,19 @@
     const lockBtn = document.createElement('button'); lockBtn.type = 'button';
     lockBtn.className = 'tv-sb-icon' + (ov.lock ? ' on' : '');
     lockBtn.title = ov.lock ? '解锁此绘图' : '锁定此绘图';
-    lockBtn.innerHTML = D.iconSvg(ov.lock ? 'lockClosed' : 'lockOpen', 15);
+    lockBtn.innerHTML = D.iconSvg(ov.lock ? 'lockClosed' : 'lockOpen', 20);
     lockBtn.onclick = () => { CS.updateOverlay(selId, { lock: !ov.lock }); syncSelectedStyleBar(); };
 
     // 🗑 Delete
     const delBtn = document.createElement('button'); delBtn.type = 'button';
     delBtn.className = 'tv-sb-icon danger'; delBtn.title = '删除绘图 (Delete)';
-    delBtn.innerHTML = D.iconSvg('trash', 15);
+    delBtn.innerHTML = D.iconSvg('trash', 20);
     delBtn.onclick = () => CS.removeOverlayById(selId);
 
     // ⋯ More
     const moreBtn = document.createElement('button'); moreBtn.type = 'button';
     moreBtn.className = 'tv-sb-icon'; moreBtn.title = '更多选项';
-    moreBtn.innerHTML = D.iconSvg('more', 15);
+    moreBtn.innerHTML = D.iconSvg('more', 20);
     moreBtn.onclick = () => _openMoreMenu(moreBtn, selId, ov);
 
     styleBarEl.append(lockBtn, delBtn, moreBtn);
@@ -1896,9 +1938,12 @@
     const headerOverlay = document.getElementById('chartHeaderOverlay');
     if (headerOverlay) favPositionObserver.observe(headerOverlay);
     window.addEventListener('resize', clampFavPosition);
+    window.addEventListener('resize', () => positionFlyout());
+    CS.onEvent('drawingMtfSyncChanged', renderLeftSidebar);
 
     document.addEventListener('pointerdown', (ev) => {
-      if (ui.flyoutOpen && !flyoutEl.contains(ev.target) && !sidebarEl.contains(ev.target)) {
+      if (ui.flyoutOpen && !flyoutEl.contains(ev.target) && !ev.target?.closest?.('.tv-lb-caret') &&
+          !(ev.button === 2 && ev.target?.closest?.('.tv-lb-btn[data-flyout-id]'))) {
         closeFlyout();
       }
       if (ui.rulerCompleted && ev.target?.closest?.('#chart')) {

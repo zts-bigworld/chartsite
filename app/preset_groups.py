@@ -1,4 +1,4 @@
-"""Refresh the preset index and ETF holdings dataset, and serve read-only views."""
+"""Refresh the preset index and ETF holdings dataset, and manage customized views."""
 from __future__ import annotations
 
 import argparse
@@ -13,10 +13,12 @@ from html.parser import HTMLParser
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from urllib.parse import parse_qs, urlsplit
+from uuid import uuid4
 
 import requests
 
-from . import universe
+from . import db, universe
+from .config import intervals_for
 
 _DEFAULT_PRESET = Path("/opt/chartsite/data/preset_groups.json")
 _LOCAL_PRESET = Path(__file__).resolve().parent.parent / "data" / "preset_groups.json"
@@ -251,20 +253,72 @@ def _sector_constituent_group(ticker: str, *, detail: bool = False) -> dict:
     return group
 
 
+def _builtin_groups() -> dict[str, dict]:
+    groups = {group["id"]: group for group in _data()["groups"]}
+    groups["us_sector_etf_11"] = _us_sector_etf_group()
+    groups.update((f"sector_{ticker.lower()}", _sector_constituent_group(ticker))
+                  for ticker in US_SECTORS)
+    return groups
+
+
+def _builtin_group(group_id: str) -> dict | None:
+    if group_id == "us_sector_etf_11":
+        return _us_sector_etf_group()
+    if group_id.startswith("sector_") and group_id[7:].upper() in US_SECTORS:
+        return _sector_constituent_group(group_id[7:].upper(), detail=True)
+    return next((group for group in _data()["groups"] if group["id"] == group_id), None)
+
+
+def _categories(state: dict, groups=()) -> list[dict]:
+    categories = {category["id"]: dict(category) for category in _data()["categories"]}
+    if "us_sector_etf" not in categories:
+        before = list(categories)
+        position = before.index("us_etf") + 1 if "us_etf" in categories else len(before)
+        before.insert(position, "us_sector_etf")
+        categories["us_sector_etf"] = {"id": "us_sector_etf", "label": CATEGORIES["us_sector_etf"]}
+        categories = {key: categories[key] for key in before}
+    for category in state["customCategories"]:
+        categories.setdefault(category["id"], {**category, "isCustom": True})
+
+    visible = {}
+    referenced = {group["categoryId"] for group in groups}
+    for key, category in categories.items():
+        override = state["categoryOverrides"].get(key, {})
+        if not override.get("deleted") or key in referenced:
+            visible[key] = dict(category, label=override.get("label", category["label"]))
+    for group in groups:
+        key = group["categoryId"]
+        visible.setdefault(key, {"id": key, "label": CATEGORIES.get(key, key)})
+    return list(visible.values())
+
+
+def _merge_group(group_id: str, builtin: dict | None, state: dict) -> dict | None:
+    override = state["groupOverrides"].get(group_id, {})
+    custom = state["customGroups"].get(group_id)
+    if override.get("deleted") or (custom is None and builtin is None):
+        return None
+    group = dict(custom if custom is not None else builtin)
+    if custom is None:
+        group.update({key: override[key] for key in
+                      ("name", "shortName", "categoryId", "benchmarkSymbol", "updatedAt", "items")
+                      if key in override})
+    if "items" in group:
+        group["count"] = len(group["items"])
+    return dict(group, id=group_id, isCustom=custom is not None,
+                isModified=custom is None and bool(override), canEdit=True, canDelete=True)
+
+
 def list_preset_group_summaries() -> dict:
-    data = _data()
-    categories = deepcopy(data["categories"])
-    if not any(category["id"] == "us_sector_etf" for category in categories):
-        position = next((i + 1 for i, category in enumerate(categories)
-                         if category["id"] == "us_etf"), len(categories))
-        categories.insert(position, {"id": "us_sector_etf", "label": CATEGORIES["us_sector_etf"]})
-    groups = [_summary(group) for group in data["groups"] if group["id"] != "us_sector_etf_11"
-              and not (group["id"].startswith("sector_") and group["id"][7:].upper() in US_SECTORS)]
-    groups.append(_summary(_us_sector_etf_group()))
-    groups.extend(_sector_constituent_group(ticker) for ticker in US_SECTORS)
-    return {"categories": categories,
-            "groups": groups,
-            "updatedAt": data["updatedAt"]}
+    state = db.load_preset_groups_state()
+    builtins = _builtin_groups()
+    groups = []
+    for group_id in dict.fromkeys([*builtins, *state["customGroups"]]):
+        group = _merge_group(group_id, builtins.get(group_id), state)
+        if group is not None:
+            groups.append(_summary(group))
+    return {"categories": _categories(state, groups), "groups": groups,
+            "updatedAt": _data()["updatedAt"],
+            "hasCustomChanges": any(state[key] for key in db.DEFAULT_PRESET_GROUPS_STATE)}
 
 
 def _sector_instrument(symbol: str) -> dict:
@@ -273,33 +327,299 @@ def _sector_instrument(symbol: str) -> dict:
                                list(universe.YAHOO_INTERVALS), code=code)
 
 
+def _infer_fallback_instrument(symbol: str) -> dict | None:
+    if re.fullmatch(r"US:[A-Z][A-Z0-9-]{0,19}", symbol):
+        return _sector_instrument(symbol)
+    if re.fullmatch(r"HK:[0-9]{1,5}", symbol):
+        code = f"{int(symbol[3:]):04d}.HK"
+        return universe.instrument(symbol, code, "hk", "Yahoo Finance",
+                                   list(universe.YAHOO_INTERVALS), code=code)
+    if re.fullmatch(r"(sh|sz|bj)\.[0-9]{6}", symbol):
+        return universe.instrument(symbol, symbol, "cn", "BaoStock", intervals_for("cn"))
+    if re.fullmatch(r"FX:[A-Z]{3}/[A-Z]{3}", symbol):
+        pair = symbol[3:]
+        return universe.instrument(symbol, pair, "fx", "Twelve Data",
+                                   list(universe.YAHOO_INTERVALS), code=pair)
+    return None
+
+
 def get_preset_instrument(symbol: str) -> dict | None:
     item = _data()["extra_instruments"].get(symbol)
     if item is not None:
         return deepcopy(item)
-    return _sector_instrument(symbol) if symbol in _SECTOR_SYMBOLS else None
+    if symbol in _SECTOR_SYMBOLS:
+        return _sector_instrument(symbol)
+    # universe.resolve_instrument calls this function for catalog misses.
+    state = db.load_preset_groups_state()
+    for groups in (state["customGroups"], state["groupOverrides"]):
+        for group_id, group in groups.items():
+            if state["groupOverrides"].get(group_id, {}).get("deleted"):
+                continue
+            for item in group.get("items", []):
+                if item["symbol"] == symbol:
+                    fallback = _infer_fallback_instrument(symbol)
+                    if fallback or all(key in item for key in ("code", "name", "market", "source", "intervals")):
+                        fields = ("symbol", "code", "name", "label", "market", "source", "intervals", "chart", "unit")
+                        return {**(fallback or {}), **{key: item[key] for key in fields if key in item}}
+    return None
+
+
+def _normalize_symbol_input(raw: str) -> str:
+    if not isinstance(raw, str) or not raw.strip():
+        raise ValueError("symbol is required")
+    raw = raw.strip()
+    instrument = universe.resolve_instrument(raw)
+    if instrument is not None:
+        return instrument["symbol"]
+    if re.fullmatch(r"(sh|sz|bj)\.[0-9]{6}", raw, re.IGNORECASE):
+        symbol = raw.lower()
+    elif ":" in raw:
+        symbol = raw if raw.startswith("FORMULA:") else raw.upper()
+        if symbol.startswith("US:"):
+            symbol = symbol.replace(".", "-")
+        if re.fullmatch(r"HK:[0-9]{1,5}", symbol):
+            symbol = f"HK:{int(symbol[3:]):04d}"
+    elif re.fullmatch(r"[A-Za-z][A-Za-z0-9-]*(?:\.[A-Za-z])?", raw):
+        symbol = "US:" + raw.upper().replace(".", "-")
+    else:
+        symbol = raw.upper()
+    instrument = universe.resolve_instrument(symbol) if symbol != raw else None
+    return instrument["symbol"] if instrument is not None else symbol
+
+
+def _normalize_items(items, *, previous=(), limit=None, skip_unresolved=False) -> list[dict]:
+    prior = {item["symbol"]: item for item in previous}
+    normalized = {}
+    extras = _data()["extra_instruments"]
+    for raw in items:
+        entry = raw if isinstance(raw, dict) else {"symbol": raw}
+        symbol = _normalize_symbol_input(entry.get("symbol", ""))
+        if symbol in normalized:
+            continue
+        instrument = universe.resolve_instrument(symbol) or extras.get(symbol) or _infer_fallback_instrument(symbol)
+        if instrument is None:
+            instrument = prior.get(symbol)
+            if instrument is None and all(key in entry for key in ("code", "name", "market", "source", "intervals")):
+                instrument = entry
+        if instrument is None:
+            if skip_unresolved:
+                continue
+            raise ValueError(f"无法识别证券 {symbol}")
+        normalized[symbol] = {**instrument, **prior.get(symbol, {}), **entry, "symbol": symbol}
+        if limit is not None and len(normalized) >= limit:
+            break
+    return list(normalized.values())
+
+
+def _group_detail(group_id: str, state: dict) -> dict | None:
+    group = _merge_group(group_id, _builtin_group(group_id), state)
+    if group is not None:
+        group["items"] = _normalize_items(group.get("items", []), skip_unresolved=True)
+        group["count"] = len(group["items"])
+    return group
 
 
 def get_preset_group(group_id: str) -> dict | None:
-    if group_id == "us_sector_etf_11":
-        return _us_sector_etf_group()
-    if group_id.startswith("sector_"):
-        ticker = group_id[7:].upper()
-        if ticker in US_SECTORS:
-            return _sector_constituent_group(ticker, detail=True)
-    data = _data()
-    for group in data["groups"]:
-        if group["id"] != group_id:
-            continue
-        items = []
-        extras = data["extra_instruments"]
-        for member in group["items"]:
-            symbol = member["symbol"]
-            item = universe.resolve_instrument(symbol) or extras.get(symbol)
-            if item is not None:
-                items.append({**deepcopy(item), **member})
-        return {**_summary(group), "updatedAt": data["updatedAt"], "items": items}
-    return None
+    return _group_detail(group_id, db.load_preset_groups_state())
+
+
+def resolve_etf_constituents(symbol_or_ticker: str, limit: int = 25) -> dict:
+    symbol = _normalize_symbol_input(symbol_or_ticker)
+    ticker = symbol.split(":", 1)[-1]
+    limit = max(1, min(100, limit))
+    instrument = universe.resolve_instrument(symbol)
+    name = instrument["name"] if instrument else ticker
+    source, items = "none", []
+    ids = {f"etf_{ticker.lower()}", f"sector_{ticker.lower()}"}
+    data_groups = [
+        group for group in _data()["groups"]
+        if group["id"] != "us_sector_etf_11" and
+        (group.get("benchmarkSymbol") == symbol or group["id"] in ids)
+    ]
+    data_groups.sort(key=lambda group: group["id"] not in ids)
+    if symbol == f"US:{ticker}" and ticker in US_SECTORS:
+        data_groups.append(_sector_constituent_group(ticker, detail=True))
+    for group in data_groups:
+        items = _normalize_items(group.get("items", []), limit=limit, skip_unresolved=True)
+        if items:
+            source, name = group.get("source") or "preset_groups", group["name"]
+            break
+    if not items and symbol == f"US:{ticker}":
+        if ticker in ETF_FALLBACK:
+            items = _normalize_items(ETF_FALLBACK[ticker].split(), limit=limit)
+            source = "preset_groups"
+        elif re.fullmatch(r"[A-Z][A-Z0-9-]{0,19}", ticker):
+            from . import fundamentals
+
+            profile = fundamentals._fetch_etf_profile(symbol, ticker, instrument)
+            items = _normalize_items(profile["holdings"], limit=limit, skip_unresolved=True)
+            source = profile["source"]
+            if not items:
+                members, source = _etf_members(ticker, set(universe.instruments()))
+                items = _normalize_items(members, limit=limit, skip_unresolved=True)
+    for item in items:
+        item.setdefault("weight", None)
+    return {"ok": bool(items), "symbol": symbol, "ticker": ticker, "etfName": name,
+            "source": source if items else "none", "count": len(items), "items": items}
+
+
+def _select_category(state: dict, category_id: str, label: str) -> str:
+    categories = _categories(state)
+    label = label.strip()
+    category_id = category_id.strip()
+    if label:
+        existing = next((cat["id"] for cat in categories if cat["label"] == label), None)
+        if existing:
+            return existing
+        category_id = f"custom_cat_{uuid4().hex[:8]}"
+    elif category_id and not any(cat["id"] == category_id for cat in categories):
+        raise ValueError("分类不存在")
+    elif category_id:
+        return category_id
+    else:
+        category_id, label = "custom", "自定义分组"
+        if any(cat["id"] == category_id for cat in categories):
+            return category_id
+        state["categoryOverrides"].pop(category_id, None)
+        if any(cat["id"] == category_id for cat in state["customCategories"]):
+            return category_id
+    state["customCategories"].append({"id": category_id, "label": label, "isCustom": True})
+    return category_id
+
+
+def _require_group(group_id: str, state: dict) -> dict:
+    group = _group_detail(group_id, state)
+    if group is None:
+        raise KeyError(group_id)
+    return group
+
+
+def create_preset_group(
+    name: str, short_name: str = "", category_id: str = "", new_category_label: str = "",
+    benchmark_symbol: str = "", items: list[dict | str] | None = None,
+    auto_fill_constituents: bool = True, limit: int = 25,
+) -> dict:
+    name = name.strip()
+    if not name:
+        raise ValueError("分组名称不能为空")
+    benchmark = _normalize_symbol_input(benchmark_symbol) if benchmark_symbol.strip() else ""
+    items = _normalize_items(items or [])
+    filled = []
+    source = "none"
+    if not items and benchmark and auto_fill_constituents:
+        result = resolve_etf_constituents(benchmark, limit)
+        filled, source = result["items"], result["source"]
+    with db.edit_preset_groups_state() as state:
+        category = _select_category(state, category_id, new_category_label)
+        group_id = f"custom_{uuid4().hex[:8]}"
+        while group_id in state["customGroups"] or _builtin_group(group_id) is not None:
+            group_id = f"custom_{uuid4().hex[:8]}"
+        state["customGroups"][group_id] = dict(
+            id=group_id, name=name, shortName=short_name.strip(), categoryId=category,
+            benchmarkSymbol=benchmark, items=items or filled, count=len(items or filled),
+            source=source if filled else "custom", updatedAt=int(time.time() * 1000),
+        )
+        group = _require_group(group_id, state)
+    return dict(group, autoFilledCount=len(filled), autoFillSource=source)
+
+
+def _save_group_changes(group: dict, state: dict, changes: dict) -> dict:
+    if changes:
+        target = state["customGroups"] if group["isCustom"] else state["groupOverrides"]
+        record = target.setdefault(group["id"], {})
+        record.update(changes, updatedAt=int(time.time() * 1000))
+        if group["isCustom"] and "items" in changes:
+            record["count"] = len(changes["items"])
+    return _require_group(group["id"], state)
+
+
+def update_preset_group(
+    group_id: str, name: str | None = None, short_name: str | None = None,
+    category_id: str | None = None, new_category_label: str | None = None,
+    benchmark_symbol: str | None = None, items: list[dict | str] | None = None,
+) -> dict:
+    with db.edit_preset_groups_state() as state:
+        group = _require_group(group_id, state)
+        changes = {}
+        if name is not None:
+            if not name.strip():
+                raise ValueError("分组名称不能为空")
+            changes["name"] = name.strip()
+        if short_name is not None:
+            changes["shortName"] = short_name.strip()
+        if category_id is not None or (new_category_label or "").strip():
+            changes["categoryId"] = _select_category(state, category_id or "", new_category_label or "")
+        if benchmark_symbol is not None:
+            changes["benchmarkSymbol"] = (
+                _normalize_symbol_input(benchmark_symbol) if benchmark_symbol.strip() else ""
+            )
+        if items is not None:
+            changes["items"] = _normalize_items(items, previous=group["items"])
+        return _save_group_changes(group, state, changes)
+
+
+def add_items_to_preset_group(
+    group_id: str, symbols: list[dict | str], auto_fill_etf: bool = False,
+    mode: str = "add_both", limit: int = 25,
+) -> dict:
+    if mode not in {"add_symbol", "append_constituents", "add_both"}:
+        raise ValueError("invalid ETF add mode")
+    _require_group(group_id, db.load_preset_groups_state())
+    candidates = []
+    for item in _normalize_items(symbols):
+        result = resolve_etf_constituents(item["symbol"], limit) if auto_fill_etf and mode != "add_symbol" else None
+        if not result or not result["ok"] or mode == "add_both":
+            candidates.append((item, None))
+        if result and result["ok"]:
+            candidates.extend((member, result["source"]) for member in result["items"])
+    with db.edit_preset_groups_state() as state:
+        group = _require_group(group_id, state)
+        seen = {item["symbol"] for item in group["items"]}
+        added, sources = [], []
+        for item, source in candidates:
+            if item["symbol"] not in seen:
+                seen.add(item["symbol"])
+                added.append(item)
+                if source:
+                    sources.append(source)
+        if added:
+            group = _save_group_changes(group, state, {"items": group["items"] + added})
+    return {"group": group, "addedCount": len(added), "autoFilledCount": len(sources),
+            "autoFillSource": ", ".join(dict.fromkeys(sources)) or "none"}
+
+
+def remove_item_from_preset_group(group_id: str, symbol: str) -> dict:
+    symbol = _normalize_symbol_input(symbol)
+    with db.edit_preset_groups_state() as state:
+        group = _require_group(group_id, state)
+        items = [item for item in group["items"] if item["symbol"] != symbol]
+        changes = {"items": items} if len(items) != len(group["items"]) else {}
+        return _save_group_changes(group, state, changes)
+
+
+def delete_preset_group(group_id: str) -> dict:
+    with db.edit_preset_groups_state() as state:
+        if group_id in state["customGroups"]:
+            del state["customGroups"][group_id]
+            state["groupOverrides"].pop(group_id, None)
+        elif _builtin_group(group_id) is not None:
+            state["groupOverrides"][group_id] = {"deleted": True, "updatedAt": int(time.time() * 1000)}
+        else:
+            raise KeyError(group_id)
+    return {"ok": True, "deletedId": group_id}
+
+
+def reset_preset_groups(group_id: str | None = None, keep_custom: bool = True) -> dict:
+    with db.edit_preset_groups_state() as state:
+        if group_id is not None:
+            state["groupOverrides"].pop(group_id, None)
+        else:
+            state["groupOverrides"].clear()
+            state["categoryOverrides"].clear()
+            if not keep_custom:
+                state["customGroups"].clear()
+                state["customCategories"].clear()
+    return {"ok": True, **list_preset_group_summaries()}
 
 
 def _clean(parts) -> str:
@@ -545,7 +865,7 @@ def _etf_members(ticker: str, catalog: set[str]):
         if len(live) > len(best):
             best = live
     known = {item["symbol"] for item in best}
-    for code in ETF_FALLBACK[ticker].split():
+    for code in ETF_FALLBACK.get(ticker, "").split():
         symbol = f"US:{code}"
         if symbol in catalog and symbol not in known:
             best.append({"symbol": symbol})

@@ -19,7 +19,7 @@ from html.parser import HTMLParser
 import requests
 
 from . import db, history, news, screener, universe
-from .preset_groups import get_preset_group, get_preset_instrument
+from .preset_groups import _builtin_group, _normalize_items, get_preset_instrument
 
 log = logging.getLogger(__name__)
 
@@ -284,6 +284,8 @@ class _SATableParser(HTMLParser):
                      if weight_col >= 0 and weight_col < len(row) else "")
             try:
                 weight: float | None = float(w_str)
+                if not math.isfinite(weight):
+                    weight = None
             except ValueError:
                 weight = None
             name = (row[name_col].strip()
@@ -308,6 +310,7 @@ class _SATableParser(HTMLParser):
 def _fetch_sa_holdings(ticker: str) -> list[dict]:
     """Try StockAnalysis.com HTML holdings page, return holding list or []."""
     url = f"https://stockanalysis.com/etf/{ticker.lower()}/holdings/"
+    best = []
     for candidate in (url, url + "?p=annual"):
         try:
             resp = requests.get(candidate, headers=_SA_HEADERS, timeout=(5, 15))
@@ -318,9 +321,11 @@ def _fetch_sa_holdings(ticker: str) -> list[dict]:
             holdings = parser.holdings()
             if len(holdings) >= 5:
                 return holdings
+            if len(holdings) > len(best):
+                best = holdings
         except requests.RequestException:
             pass
-    return []
+    return best
 
 
 # ---------------------------------------------------------------------------
@@ -354,9 +359,9 @@ def _fetch_etf_profile(symbol: str, ticker: str, inst: dict | None) -> dict:
 
     # 3. Final fallback: preset_groups static data
     if not holdings:
-        group = get_preset_group(f"sector_{ticker.lower()}") or get_preset_group(f"etf_{ticker.lower()}")
+        group = _builtin_group(f"sector_{ticker.lower()}") or _builtin_group(f"etf_{ticker.lower()}")
         if group and group.get("items"):
-            holdings = [dict(item) for item in group["items"]]
+            holdings = _normalize_items(group["items"], skip_unresolved=True)
             for h in holdings:
                 h.setdefault("weight", None)
                 h.setdefault("shares", None)

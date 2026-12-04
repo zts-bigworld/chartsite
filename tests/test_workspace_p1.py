@@ -68,7 +68,8 @@ class WorkspaceStorageTests(unittest.TestCase):
         db.create_portfolio_trade({"id": "t", "symbol": "US:SPY", "side": "buy", "qty": 1, "price": 2, "trade_ts": 123})
         exported = db.export_workspace_db()
         self.assertEqual(set(exported), {"version", "exportedAt", "watchlists", "drawings", "alerts", "customSymbols",
-                                          "journal", "portfolioTrades", "radarRules"})
+                                          "journal", "portfolioTrades", "radarRules", "presetGroupsState"})
+        self.assertEqual(exported["presetGroupsState"], db.DEFAULT_PRESET_GROUPS_STATE)
         json.dumps(exported, ensure_ascii=False, allow_nan=False)
         for _ in range(2):
             result = db.import_workspace_db(exported)

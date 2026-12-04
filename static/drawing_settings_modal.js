@@ -484,6 +484,12 @@
 
   /* ================================================================= Visibility Tab ================================================================= */
   function _visibilityTab(ov,p) {
+    const info = document.createElement('p');
+    info.className = 'tv-drawing-visibility-info';
+    info.textContent = CS.getDrawingMtfSync?.()
+      ? '已开启多周期同步：取消勾选可在对应周期隐藏此画线'
+      : '当前为单周期独立模式：开启左侧“多周期同步”可跨周期共享';
+    p.append(info);
     const ext=ov.extendData||{};
     const vis={m:true,h:true,d:true,w:true,M:true,...(ext.visibility&&typeof ext.visibility==='object'&&!Array.isArray(ext.visibility)?ext.visibility:{})};
     const groups=[

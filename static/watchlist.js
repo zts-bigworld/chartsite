@@ -28,7 +28,8 @@
   let view = {mode:'self',categoryId:'cn_hk',groupId:'',search:''};
   try { const saved=JSON.parse(localStorage.getItem(VIEW_KEY)||'null'); if(saved) view={...view,...saved,mode:saved.mode==='preset'?'preset':'self'}; } catch(_) {}
   if(view.sort&&['symbol','price','change','changePct'].includes(view.sort.key)&&[-1,0,1].includes(view.sort.dir))sort={...view.sort};
-  let presetIndex=null, presetIndexRequest, presetIndexBusy=false, presetError='', presetBusy='', scrollTimer, quoteSortScrollUntil=0;
+  let presetIndex=null, presetIndexRequest, presetIndexBusy=false, presetError='', scrollTimer, quoteSortScrollUntil=0;
+  let presetMutationBusy = false, presetNoticeTimer, presetNoticeText = '';
   const groupCache=new Map(), groupRequests=new Map(), catalog=new Map();
   const state = () => C.getState();
   const currentSymbol = () => C.getActiveSymbol?.() ?? state().symbol;
@@ -38,7 +39,11 @@
   const active = () => model?.lists.find(list => list.id === model.activeListId) || model?.lists[0];
   const catalogItem = symbol => catalog.get(symbol) || {symbol,code:symbol,name:symbol};
   const code = item => C.shortCode?.(item) || String(item.symbol || item.code || '').replace(/^[^:]+:/,'');
-  const notice = message => { const el=panel?.querySelector('.wl-notice'); if(el) {el.textContent=message;el.hidden=!message;} };
+  const notice = message => {
+    if (!message && presetNoticeText) return;
+    const el = panel?.querySelector('.wl-notice');
+    if (el) { el.textContent = message; el.hidden = !message; }
+  };
   const symbols = () => new Set(model?.lists.flatMap(list => list.sections.flatMap(section => section.items.map(item=>item.symbol))) || []);
   const emit = (name,payload) => C.emitEvent?.(name,payload);
   function defaults() {
@@ -109,47 +114,95 @@
     }).map(v=>v.item);
     return items;
   }
-  function getPresetIndex() {
-    if (presetIndex) return Promise.resolve(presetIndex);
-    if (!presetIndexRequest) {
-      presetIndexRequest = C.api('/api/preset-groups').then(data => {
-        if (!Array.isArray(data.categories) || !Array.isArray(data.groups)) throw Error('invalid groups');
-        presetIndex = data;
-        return data;
-      }).finally(() => { presetIndexRequest = null; });
-    }
-    return presetIndexRequest;
+  const PRESET_API = '/api/preset-groups';
+  const presetPath = id => PRESET_API + '/' + encodeURIComponent(id);
+  const presetWrite = (path, method, body) => C.api(path, {
+    method, ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+  });
+
+  function fetchPresetIndex(force = false) {
+    if (!force && presetIndex) return Promise.resolve(presetIndex);
+    if (presetIndexRequest) return presetIndexRequest;
+    const request = C.api(PRESET_API).then(data => {
+      if (!Array.isArray(data.categories) || !Array.isArray(data.groups)) throw Error('分组数据格式错误');
+      if (presetIndexRequest === request) presetIndex = data;
+      return data;
+    }).finally(() => { if (presetIndexRequest === request) presetIndexRequest = null; });
+    return presetIndexRequest = request;
   }
+
+  function registerPresetDetail(group) {
+    groupCache.set(group.id, group);
+    C.registerSymbolsBatch(group.items);
+    syncCatalog(group.items);
+  }
+
+  function fetchPresetDetail(id) {
+    if (groupCache.has(id)) return Promise.resolve(groupCache.get(id));
+    if (groupRequests.has(id)) return groupRequests.get(id);
+    const request = C.api(presetPath(id)).then(data => {
+      if (!Array.isArray(data.items)) throw Error('分组成分数据格式错误');
+      if (groupRequests.get(id) === request) registerPresetDetail(data);
+      return data;
+    }).finally(() => { if (groupRequests.get(id) === request) groupRequests.delete(id); });
+    groupRequests.set(id, request);
+    return request;
+  }
+
+  async function invalidatePresetCache(groupId = null, preferredId = null) {
+    const previous = presetIndex?.groups || [];
+    const oldId = view.groupId;
+    const neighbors = previous.filter(group => group.categoryId === view.categoryId);
+    const oldIndex = neighbors.findIndex(group => group.id === oldId);
+    const adjacent = oldIndex < 0 ? [] : [...neighbors.slice(oldIndex + 1), ...neighbors.slice(0, oldIndex).reverse()];
+    presetIndex = null;
+    presetIndexRequest = null;
+    if (groupId === null) {
+      groupCache.clear();
+      groupRequests.clear();
+    } else {
+      groupCache.delete(groupId);
+      groupRequests.delete(groupId);
+    }
+    const data = await fetchPresetIndex(true);
+    if (view.mode !== 'preset') return;
+    const target = [preferredId, view.groupId, ...adjacent.map(group => group.id)]
+      .map(id => data.groups.find(group => group.id === id)).find(Boolean) || data.groups[0];
+    if (!target) view.categoryId = data.categories[0]?.id || '';
+    await selectPresetGroup(target?.id || '', false);
+  }
+
   async function loadPresetIndex() {
     if(presetIndexBusy)return;
     presetIndexBusy=true;presetError='';render();
     try {
-      const data=await getPresetIndex();
+      const data=await fetchPresetIndex();
       if(view.mode!=='preset')return;
       if(!data.categories.some(category=>category.id===view.categoryId))view.categoryId=data.categories[0]?.id||'';
-      const group=data.groups.find(group=>group.id===view.groupId&&group.categoryId===view.categoryId)||data.groups.find(group=>group.categoryId===view.categoryId);
-      selectPresetGroup(group?.id||'',false);
+      const group=data.groups.find(group=>group.id===view.groupId&&group.categoryId===view.categoryId)
+        ||data.groups.find(group=>group.categoryId===view.categoryId)||data.groups[0];
+      await selectPresetGroup(group?.id||'',false);
     } catch(error){presetError='常见分组加载失败';}
     finally {presetIndexBusy=false;render();}
   }
+
   async function selectPresetGroup(id,resetSearch=true) {
     view.groupId=id;if(resetSearch)view.search='';presetError='';
     const group=presetGroup();if(group)view.categoryId=group.categoryId;
     saveView();
-    if(!id){render();return;}
-    if(groupCache.has(id)){render();refreshQuotes(false);return;}
-    presetBusy=id;render();
+    render();
+    if(!id)return;
+    if(groupCache.has(id)){refreshQuotes(false);return;}
     try {
-      if(!groupRequests.has(id))groupRequests.set(id,C.api('/api/preset-groups/'+encodeURIComponent(id)));
-      const data=await groupRequests.get(id);
-      if(!Array.isArray(data.items))throw Error('invalid items');
-      C.registerSymbolsBatch(data.items);
-      syncCatalog(data.items);
-      groupCache.set(id,data);
+      await fetchPresetDetail(id);
     }catch(error){if(view.groupId===id)presetError='分组内容加载失败';}
-    finally {groupRequests.delete(id);if(presetBusy===id)presetBusy='';if(view.groupId===id){render();refreshQuotes(false);}}
+    finally {if(view.groupId===id){render();refreshQuotes(false);}}
   }
-  const isETF = () => presetGroup()?.categoryId==='us_etf';
+  const isETF = () => {
+    const group = presetGroup();
+    const benchmark = catalog.get(group?.benchmarkSymbol);
+    return group?.categoryId === 'us_etf' || benchmark?.kind === 'etf' || benchmark?.assetType === 'etf';
+  };
   function presetItems() {
     const needle=view.search.trim().toLowerCase();
     return visibleItems({items:(groupCache.get(view.groupId)?.items||[]).filter(item=>!needle||[item.symbol,item.code,item.name,item.label,item.englishName,item.nameEn].some(value=>String(value||'').toLowerCase().includes(needle))).map(item=>({symbol:item.symbol,weight:item.weight}))},true);
@@ -163,11 +216,18 @@
     const labels={cn_hk:'中国/港股',apac:'亚太',europe:'欧洲',us_index:'美股指数',us_etf:'美股10大ETF',us_sector_etf:'美股11大行业ETF'};
     return `<div class="wl-preset-categories" aria-label="分组类别">${presetIndex.categories.map(category=>`<button data-category="${esc(category.id)}" class="${category.id===view.categoryId?'active':''}" aria-pressed="${category.id===view.categoryId}">${esc(labels[category.id]||category.label)}</button>`).join('')}</div>
       <div class="wl-preset-groups" aria-label="常见分组">${groups.map(entry=>`<button data-group="${esc(entry.id)}" class="${entry.id===view.groupId?'active':''}" aria-pressed="${entry.id===view.groupId}">${esc(entry.shortName||entry.name)} <small>${entry.count}</small></button>`).join('')}</div>
-      <div class="wl-preset-heading"><strong>${esc(group?.name||'选择分组')}</strong><small>${group?.count||0} 个品种</small>${group?.benchmarkSymbol?`<button data-action="benchmark" title="${esc(group.benchmarkSymbol)}">查看${isETF()?'ETF':'指数'}</button>`:''}</div>
+      <div class="wl-preset-manage"><button data-action="newPresetGroup">+ 新建分组</button>${presetIndex.hasCustomChanges?'<button data-action="resetPresetGroups">恢复默认</button>':''}</div>
+      ${group?`<div class="wl-preset-heading"><strong>${esc(group.name)}</strong><small>${group.count||0} 个品种</small>
+        <div class="wl-preset-heading-actions">
+          ${group.benchmarkSymbol?`<button data-action="benchmark" title="${esc(group.benchmarkSymbol)}">查看${isETF()?'ETF':'指数'}</button>`:''}
+          ${group.canEdit?'<button data-action="addPresetItem" title="向当前分组添加 ETF 或个股">+ 品种/ETF</button><button data-action="editPresetGroup" title="重命名、编辑分组及成分股">编辑</button>':''}
+          ${group.canDelete?'<button class="danger" data-action="deletePresetGroup" title="删除当前分组">删除</button>':''}
+        </div></div>`:''}
       <div class="wl-preset-search"><label for="wlPresetSearch">组内搜索</label><input id="wlPresetSearch" type="search" aria-label="搜索分组内品种" placeholder="代码 / 中文 / English" value="${esc(view.search)}"><button data-action="clearPresetSearch" aria-label="清空分组搜索">${svg('close')}</button></div>`;
   }
   function presetRows() {
     if(presetError)return `<div class="wl-preset-status" role="status">${esc(presetError)} <button data-action="presetGroupRetry">重试</button></div>`;
+    if(!view.groupId)return '<div class="wl-preset-status">此分类暂无分组</div>';
     if(!groupCache.has(view.groupId))return '<div class="wl-preset-status" role="status">正在加载分组…</div>';
     return presetItems().map(item=>row(item,{id:'preset'},true)).join('')||'<div class="wl-preset-status">没有匹配的品种</div>';
   }
@@ -186,10 +246,10 @@
   function row(item,section,preset=false) {
     const meta=catalogItem(item.symbol), q=quotes[item.symbol] || {}, selected=currentSymbol()===item.symbol, digits=precision(meta,q.price);
     return `<div class="wl-row${preset?' wl-preset-row':''}${selected?' wl-selected':''}" draggable="${!preset}" tabindex="0" role="button" aria-label="查看 ${esc(meta.name)}" aria-current="${selected}" data-symbol="${esc(item.symbol)}" data-section="${esc(section.id)}">
-      ${preset?`<button class="wl-add" data-action="addPreset" title="加入当前自选清单" aria-label="加入 ${esc(code(meta))} 到当前自选清单">${svg('plus')}</button>`:`<button class="wl-flag ${item.flag?'wl-flag-'+item.flag:''}" data-action="flag" title="切换彩旗；右键筛选" aria-label="切换彩旗">${svg('flag')}</button>`}
+      ${preset?`<button class="wl-add" data-action="addPreset" title="加入当前自选清单" aria-label="加入 ${esc(code(meta))} 到当前自选清单">${svg('plus')}</button>${presetGroup()?.canEdit?`<button class="wl-preset-remove" data-action="removePresetItem" title="从当前分组移除" aria-label="从当前分组移除 ${esc(code(meta))}">×</button>`:''}`:`<button class="wl-flag ${item.flag?'wl-flag-'+item.flag:''}" data-action="flag" title="切换彩旗；右键筛选" aria-label="切换彩旗">${svg('flag')}</button>`}
       <span class="wl-symbol" title="${esc(meta.name)}">${badge(meta)}<span><span class="wl-code">${esc(code(meta))}</span>${preset&&isETF()&&item.weight!=null?`<small class="wl-weight">${esc(item.weight)}</small>`:''}</span></span>
       <span class="wl-value">${num(q.price,digits)}</span><span class="wl-value ${tone(q.change)}">${signed(q.change,false,digits)}</span><span class="wl-value ${tone(q.changePct)}">${signed(q.changePct,true)}</span>
-      ${preset?'<span aria-hidden="true"></span>':`<button class="wl-remove" data-action="remove" title="移除品种" aria-label="移除 ${esc(code(meta))}">${svg('close')}</button>`}</div>`;
+      ${preset?'':`<button class="wl-remove" data-action="remove" title="移除品种" aria-label="移除 ${esc(code(meta))}">${svg('close')}</button>`}</div>`;
   }
   function render(keepPopup=false) {
     if(!model) return;
@@ -202,7 +262,7 @@
     panel.innerHTML=`<div class="wl-list-area"><div class="wl-toolbar"><button class="wl-list-picker" data-action="lists" title="切换观察清单" aria-expanded="false"><span>${esc(list.name)}</span>${svg('down')}</button><button class="wl-icon" data-action="add" title="添加品种" aria-label="添加品种">${svg('plus')}</button><button class="wl-icon" data-action="group" title="添加分组" aria-label="添加分组">${svg('group')}</button><button class="wl-icon" data-action="menu" title="清单菜单" aria-label="清单菜单">${svg('more')}</button></div>
       <div class="wl-mode-tabs" role="tablist" aria-label="清单视图"><button role="tab" data-mode="self" aria-selected="${view.mode==='self'}" class="${view.mode==='self'?'active':''}">自选清单</button><button role="tab" data-mode="preset" aria-selected="${view.mode==='preset'}" class="${view.mode==='preset'?'active':''}">常见分组</button></div>
       ${view.mode==='preset'?presetControls():''}
-      <div class="wl-notice" role="status" hidden></div>
+      <div class="wl-notice" role="status" ${presetNoticeText?'':'hidden'}>${esc(presetNoticeText)}</div>
       ${filter&&view.mode==='self'?`<button class="wl-filter-active" data-action="filter">彩旗筛选：${esc({red:'红色',orange:'橙色',green:'绿色',blue:'蓝色',purple:'紫色',none:'无彩旗'}[filter])}<span>清除</span></button>`:''}
       <div class="wl-columns">${[['symbol','商品'],['price','最新价'],['change','涨跌'],['changePct','涨跌%']].map(([key,label])=>`<button data-sort="${key}" aria-label="${label}：${sort.key===key&&sort.dir?(sort.dir===1?'升序':'降序'):'默认顺序'}，点击切换排序">${label}${sort.key===key&&sort.dir?svg(sort.dir===1?'up':'down'):''}</button>`).join('')}</div>
       <div class="wl-scroll">${list.sections.map(section=>`<section class="wl-section" data-section="${esc(section.id)}"><div class="wl-section-head"><button class="wl-section-toggle" data-action="collapse" aria-expanded="${!section.collapsed}">${svg(section.collapsed?'right':'down')}<span>${esc(section.name)}</span><small>${section.items.length}</small></button><button class="wl-section-more" data-action="sectionMenu" title="分组菜单" aria-label="${esc(section.name)}分组菜单">${svg('more')}</button></div>${section.collapsed?'':visibleItems(section).map(item=>row(item,section)).join('')}${!section.collapsed&&!section.items.length?'<div class="wl-empty-group">拖入品种或点击上方添加</div>':''}</section>`).join('')}${!list.sections.length?'<div class="wl-empty">清单还没有分组<button data-action="group">添加分组</button></div>':''}</div>
@@ -215,8 +275,8 @@
     const etfList = detail.querySelector('.wl-etf-list');
     if (etfList) etfList.scrollTop = etfScroll;
     if (wlResizerEl) panel.prepend(wlResizerEl);
-    panel.querySelector('.wl-scroll').scrollTop=scroll;
     if(view.mode==='preset')panel.querySelector('.wl-scroll').innerHTML=presetRows();
+    panel.querySelector('.wl-scroll').scrollTop=scroll;
     panel.querySelector('.wl-preset-groups .active')?.scrollIntoView({block:'nearest',inline:'nearest'});
     renderDetail();
     // Wire scroll listener for sticky heading cue
@@ -769,7 +829,7 @@
     }));
     const shown = menu(anchor, [...entries, ...(presetIndex ? groups(presetIndex) : [{ heading: true, label: '正在加载…' }])]);
     if (!presetIndex) {
-      getPresetIndex().then(data => {
+      fetchPresetIndex().then(data => {
         if (popup === shown.el) shown.update([...entries, ...groups(data)]);
       }).catch(() => {
         if (popup === shown.el) shown.update([...entries, { label: '重新加载常见分组', run: () => openLists(anchor, list) }]);
@@ -792,6 +852,393 @@
       section.items.push({symbol:item.symbol});section.collapsed=false;changed();
     }});
   }
+  const tickerTokens = text => text.trim().split(/[,，\s]+/u).filter(Boolean);
+  const PRESET_ETF_LIMIT = 25;
+
+  function resolveConstituents(symbol) {
+    return C.api(PRESET_API + '/resolve-constituents?' + new URLSearchParams({
+      symbol, limit: String(PRESET_ETF_LIMIT),
+    }));
+  }
+
+  function presetNotice(message) {
+    clearTimeout(presetNoticeTimer);
+    presetNoticeText = message;
+    notice(message);
+    presetNoticeTimer = setTimeout(() => {
+      presetNoticeText = '';
+      if (panel.querySelector('.wl-notice')?.textContent === message) notice('');
+    }, 4400);
+  }
+
+  function updatePresetAfterWrite(group) {
+    registerPresetDetail(group);
+    const summary = presetIndex?.groups.find(entry => entry.id === group.id);
+    if (summary) {
+      const { items, ...fields } = group;
+      Object.assign(summary, fields);
+    }
+    render();
+    refreshQuotes(false);
+  }
+
+  function presetDialog(title, content, submit, confirm = false) {
+    const dlg = document.createElement('dialog');
+    dlg.className = 'wl-dialog ' + (confirm ? 'wl-confirm-dialog' : 'wl-preset-dialog');
+    dlg.setAttribute('aria-labelledby', 'wlPresetDialogTitle');
+    dlg.innerHTML = `<h3 id="wlPresetDialogTitle">${esc(title)}</h3>
+      <form><section class="wl-preset-fields">${content}</section>
+      <p class="wl-preset-feedback" role="status" hidden></p>
+      <div class="wl-preset-dialog-actions"><button type="button" data-preset-cancel>取消</button>
+      <button type="submit" class="${confirm?'wl-btn-danger':''}">${esc(submit)}</button></div></form>`;
+    dlg.addEventListener('close', () => {
+      const search = dlg.querySelector('#symbolSearchBackdrop');
+      if (search) {
+        if (!search.hidden) search.querySelector('.search-close')?.click();
+        document.body.append(search);
+      }
+      dlg.remove();
+    }, { once: true });
+    dlg.querySelector('[data-preset-cancel]').onclick = () => dlg.close();
+    document.body.append(dlg);
+    dlg.showModal();
+    return dlg;
+  }
+
+  function pickPresetSymbol(dlg, title, onSelect) {
+    C.openSymbolSearch({ mode: 'watchlist', title, onSelect });
+    const search = document.getElementById('symbolSearchBackdrop');
+    if (!search || search.hidden) return;
+    dlg.append(search);
+    search.querySelector('input')?.focus();
+  }
+
+  async function mutatePreset(dlg, run) {
+    if (presetMutationBusy) return;
+    presetMutationBusy = true;
+    const feedback = dlg?.querySelector('.wl-preset-feedback');
+    const fields = dlg ? [...dlg.querySelector('form').elements].filter(el => !el.disabled) : [];
+    fields.forEach(el => { el.disabled = true; });
+    const preventCancel = ev => ev.preventDefault();
+    dlg?.addEventListener('cancel', preventCancel);
+    if (feedback) { feedback.textContent = '正在保存…'; feedback.hidden = false; }
+    try {
+      const { message, group, refresh, preferredId } = await run();
+      if (group) updatePresetAfterWrite(group);
+      dlg?.close();
+      try {
+        await invalidatePresetCache(refresh, preferredId);
+        presetNotice(message);
+      } catch (error) {
+        presetError = '常见分组刷新失败';
+        render();
+        presetNotice(message + '，列表刷新失败，请重试');
+      }
+    } catch (error) {
+      if (feedback) feedback.textContent = error.message;
+      else presetNotice(error.message);
+    } finally {
+      presetMutationBusy = false;
+      fields.forEach(el => { el.disabled = false; });
+      dlg?.removeEventListener('cancel', preventCancel);
+    }
+  }
+
+  function presetItemLabel(item) {
+    const ticker = item.code || code(item);
+    return `<strong>${esc(ticker)}</strong><span>${esc(item.name === ticker ? '' : item.name)}</span>
+      ${item.weight == null ? '' : `<small>${esc(item.weight)}</small>`}`;
+  }
+
+  function draftEntry(entry) {
+    if (typeof entry !== 'string') return entry;
+    const match = catalog.get(entry) || catalog.get(entry.toUpperCase()) || catalog.get('US:' + entry.toUpperCase().replace('.', '-'));
+    return match || { symbol: entry };
+  }
+
+  async function openPresetGroupDialog(mode, group) {
+    const create = mode === 'create';
+    if (!create) {
+      try { group = await fetchPresetDetail(group.id); }
+      catch (error) { presetNotice('无法加载分组：' + error.message); return; }
+    }
+    if (document.querySelector('.wl-preset-dialog[open],.wl-confirm-dialog[open]')) return;
+    const categoryId = create ? view.categoryId : group.categoryId;
+    const options = (presetIndex?.categories || []).map(category =>
+      `<option value="${esc(category.id)}" ${category.id===categoryId?'selected':''}>${esc(category.label)}</option>`).join('');
+    const dlg = presetDialog(create ? '新建常见分组' : '编辑常见分组', `
+      <div class="wl-preset-field-row">
+        <label>分组名称<input name="name" value="${esc(group?.name)}" required></label>
+        <label>短标签（可选）<input name="shortName" value="${esc(group?.shortName)}"></label>
+      </div>
+      <label>所属分类<select name="categoryId">${options}<option value="__new__">＋ 新建分类…</option></select></label>
+      <label data-new-category hidden>新分类名称<input name="newCategoryLabel" disabled></label>
+      <label for="wlPresetBenchmark">关联 ETF / 指数（可选，支持自动填补成分股）</label>
+      <div class="wl-preset-inline"><input id="wlPresetBenchmark" name="benchmarkSymbol" placeholder="US:SOXX / XLK / QQQ" value="${esc(group?.benchmarkSymbol)}">
+        <button type="button" data-preset-pick-benchmark>选品种</button><button type="button" data-preset-fill>自动填补成分股</button></div>
+      <label class="wl-preset-checkbox"><input name="autoFill" type="checkbox" ${create?'checked':''}>选择或输入 ETF 后自动填补主要成分股</label>
+      <p id="wlAutoFillStatus" role="status"></p>
+      <h4>成分股与品种</h4>
+      <div class="wl-preset-inline"><button type="button" data-preset-pick-item>搜索添加</button>
+        <input name="quickItems" aria-label="输入品种代码" placeholder="NVDA, AVGO, TSM">
+        <button type="button" data-preset-quick-add>添加</button><button type="button" data-preset-expand>按ETF展开</button></div>
+      <div class="wl-preset-inline wl-preset-list-heading"><span data-preset-count aria-live="polite"></span><button type="button" data-preset-clear>清空</button></div>
+      <ul class="wl-preset-draft-list"></ul>`, '保存分组');
+    const form = dlg.querySelector('form'), fields = form.elements;
+    const control = selector => form.querySelector(selector);
+    const benchmark = fields.benchmarkSymbol, quick = fields.quickItems;
+    const draftItems = new Map();
+    const list = control('.wl-preset-draft-list'), status = control('#wlAutoFillStatus');
+    let fillRequest = 0, fillPending, previewedBenchmark = '';
+    const keyFor = symbol => /^[a-z][a-z0-9.-]*$/i.test(symbol)
+      ? 'US:' + symbol.toUpperCase().replace('.', '-') : symbol.toUpperCase();
+    const renderDraft = () => {
+      control('[data-preset-count]').textContent = '共 ' + draftItems.size + ' 个品种';
+      list.innerHTML = [...draftItems].map(([key, item]) => `<li><span>${presetItemLabel(item)}</span><button type="button"
+        aria-label="移除 ${esc(item.code || item.symbol)}" data-remove-draft="${esc(key)}">×</button></li>`).join('');
+    };
+    function merge(entries) {
+      for (const raw of entries) {
+        const item = draftEntry(raw), key = keyFor(item.symbol);
+        draftItems.set(key, { ...draftItems.get(key), ...item });
+      }
+      renderDraft();
+    }
+    async function fill(symbol, input) {
+      if (!symbol) { status.textContent = '请先输入 ETF 代码'; input.focus(); return; }
+      const request = ++fillRequest;
+      status.textContent = '正在查询主要成分股…';
+      const run = async () => {
+        try {
+          const result = await resolveConstituents(symbol);
+          if (!dlg.open || request !== fillRequest || input.value.trim() !== symbol) return;
+          if (input === benchmark) previewedBenchmark = symbol;
+          if (result.ok && result.items?.length) {
+            merge(result.items);
+            status.textContent = `已自动填补 ${result.items.length} 只主要成分股（来源：${result.source}）`;
+          } else status.textContent = '未找到可自动解析的成分股，可手动添加';
+        } catch (error) {
+          if (request === fillRequest) status.textContent = '查询成分股失败：' + error.message;
+        }
+      };
+      const pending = fillPending = run();
+      await pending;
+      if (fillPending === pending) fillPending = null;
+    }
+    const toggleCategory = () => {
+      const show = fields.categoryId.value === '__new__';
+      control('[data-new-category]').hidden = !show;
+      fields.newCategoryLabel.disabled = !show;
+      fields.newCategoryLabel.required = show;
+    };
+    fields.categoryId.onchange = toggleCategory;
+    toggleCategory();
+    merge(group?.items || []);
+    const fillBenchmark = () => fill(benchmark.value.trim(), benchmark);
+    benchmark.addEventListener('input', () => {
+      fillRequest++;
+      status.textContent = '';
+      previewedBenchmark = '';
+    });
+    benchmark.onchange = () => { if (fields.autoFill.checked && benchmark.value.trim()) fillBenchmark(); };
+    control('[data-preset-pick-benchmark]').onclick = () => pickPresetSymbol(dlg, '选择关联 ETF / 指数', item => {
+      benchmark.value = item.symbol;
+      fillRequest++;
+      previewedBenchmark = '';
+      status.textContent = '';
+      if (fields.autoFill.checked) fillBenchmark();
+    });
+    control('[data-preset-fill]').onclick = fillBenchmark;
+    control('[data-preset-pick-item]').onclick = () => pickPresetSymbol(dlg, '搜索添加分组成分', item => {
+      merge([item]);
+      quick.value = item.symbol;
+    });
+    const quickAdd = () => {
+      const entries = tickerTokens(quick.value);
+      merge(entries);
+      quick.value = '';
+      if (entries.length === 1) control('[data-preset-expand]').dataset.symbol = entries[0];
+      else delete control('[data-preset-expand]').dataset.symbol;
+    };
+    control('[data-preset-quick-add]').onclick = quickAdd;
+    quick.onkeydown = ev => { if (ev.key === 'Enter') { ev.preventDefault(); quickAdd(); } };
+    control('[data-preset-expand]').onclick = () => {
+      const symbols = tickerTokens(quick.value || control('[data-preset-expand]').dataset.symbol || '');
+      if (symbols.length === 1) { quick.value = symbols[0]; fill(symbols[0], quick); }
+      else { status.textContent = '请输入一个 ETF 代码以展开成分股'; quick.focus(); }
+    };
+    control('[data-preset-clear]').onclick = () => { fillRequest++; draftItems.clear(); renderDraft(); status.textContent = ''; previewedBenchmark = benchmark.value.trim(); };
+    list.onclick = ev => {
+      const btn = ev.target.closest('[data-remove-draft]');
+      if (btn) { draftItems.delete(btn.dataset.removeDraft); renderDraft(); }
+    };
+    form.onsubmit = async ev => {
+      ev.preventDefault();
+      if (fillPending) await fillPending;
+      if (!dlg.open) return;
+      const name = fields.name.value.trim();
+      if (!name) { fields.name.focus(); return; }
+      if (fields.categoryId.value === '__new__' && !fields.newCategoryLabel.value.trim()) {
+        fields.newCategoryLabel.focus();
+        return;
+      }
+      const body = {
+        name, shortName: fields.shortName.value.trim(),
+        categoryId: fields.categoryId.value === '__new__' ? '' : fields.categoryId.value,
+        newCategoryLabel: fields.categoryId.value === '__new__' ? fields.newCategoryLabel.value.trim() : '',
+        benchmarkSymbol: benchmark.value.trim(), items: [...draftItems.values()],
+      };
+      if (create) Object.assign(body, {
+        autoFillConstituents: fields.autoFill.checked && body.benchmarkSymbol !== previewedBenchmark,
+        limit: PRESET_ETF_LIMIT,
+      });
+      mutatePreset(dlg, async () => {
+        const saved = await presetWrite(create ? PRESET_API : presetPath(group.id), create ? 'POST' : 'PUT', body);
+        return { group: saved, refresh: saved.id, preferredId: saved.id, message: (create ? '已创建分组「' : '已保存分组「') + saved.name + '」' };
+      });
+    };
+  }
+
+  function openAddPresetItemDialog(group) {
+    const dlg = presetDialog('添加品种到「' + group.name + '」', `
+      <label>品种代码或 ETF<input name="symbols" placeholder="US:SOXX / SOXX / AAPL, MSFT" required></label>
+      <div class="wl-preset-inline"><button type="button" data-preset-pick>选品种</button>
+        <button type="button" data-preset-detect>检测 ETF 成分股</button></div>
+      <p data-preset-detect-status role="status"></p>
+      <section class="wl-etf-preview" hidden></section>
+      <label>额外添加代码（可选）<input name="extra" placeholder="AAPL, MSFT"></label>`, '添加品种');
+    const form = dlg.querySelector('form'), input = form.elements.symbols;
+    const preview = form.querySelector('.wl-etf-preview'), status = form.querySelector('[data-preset-detect-status]');
+    let resolved, request = 0, pending, attempted = '';
+    function clearPreview() {
+      request++;
+      pending = null;
+      attempted = '';
+      resolved = null;
+      preview.hidden = true;
+      preview.replaceChildren();
+      status.textContent = '';
+    }
+    function detect() {
+      clearPreview();
+      const tickers = tickerTokens(input.value);
+      if (tickers.length !== 1) return;
+      const symbol = tickers[0], id = request;
+      status.textContent = '正在查询主要成分股…';
+      pending = resolveConstituents(symbol).then(result => {
+        if (!dlg.open || id !== request) return;
+        attempted = symbol;
+        if (!result.ok || !result.items?.length) {
+          status.textContent = '未找到可自动解析的成分股，可直接添加代码';
+          return;
+        }
+        resolved = result;
+        status.textContent = '';
+        preview.hidden = false;
+        preview.innerHTML = `<h4>自动填补主要成分股</h4>
+          <p>检测到 ${esc(result.ticker)} 主要成分股（共 ${esc(result.count)} 只，来源：${esc(result.source)}）</p>
+          <label>添加方式<select name="etfMode">
+            <option value="add_both">添加该 ETF 并自动填补选中成分股</option>
+            <option value="append_constituents">仅填补选中成分股</option>
+            <option value="add_symbol">仅添加该 ETF 本身</option>
+          </select></label>
+          <div data-etf-members><div class="wl-preset-inline">
+            <button type="button" data-etf-select="all">全选</button><button type="button" data-etf-select="invert">反选</button></div>
+          <div class="wl-preset-draft-list">${result.items.map((item, index) =>
+            `<label class="wl-preset-checkbox"><input type="checkbox" value="${index}" checked data-etf-member>${presetItemLabel(item)}</label>`).join('')}</div></div>`;
+      }).catch(error => {
+        if (id === request) status.textContent = '查询成分股失败：' + error.message;
+      });
+    }
+    input.addEventListener('input', clearPreview);
+    input.addEventListener('change', detect);
+    form.querySelector('[data-preset-detect]').onclick = () => {
+      if (tickerTokens(input.value).length === 1) detect();
+      else { status.textContent = '请输入一个 ETF 代码以检测成分股'; input.focus(); }
+    };
+    form.querySelector('[data-preset-pick]').onclick = () => pickPresetSymbol(dlg, '选择 ETF 或个股', item => {
+      input.value = item.symbol;
+      detect();
+    });
+    preview.onchange = ev => {
+      if (ev.target.name === 'etfMode') preview.querySelector('[data-etf-members]').hidden = ev.target.value === 'add_symbol';
+    };
+    preview.onclick = ev => {
+      const action = ev.target.closest('[data-etf-select]')?.dataset.etfSelect;
+      if (action) preview.querySelectorAll('[data-etf-member]').forEach(box => { box.checked = action === 'all' || !box.checked; });
+    };
+    form.onsubmit = async ev => {
+      ev.preventDefault();
+      if (pending && !resolved) {
+        await pending;
+        if (resolved) { form.elements.etfMode.focus(); return; }
+      }
+      if (!dlg.open) return;
+      const symbols = tickerTokens(input.value);
+      const extra = tickerTokens(form.elements.extra.value);
+      let autoFillEtf = false;
+      // The preview is authoritative, including constituents the user unchecked.
+      if (resolved) {
+        const mode = form.elements.etfMode.value;
+        symbols.splice(0, symbols.length);
+        if (mode !== 'append_constituents') symbols.push(resolved.symbol);
+        if (mode !== 'add_symbol') {
+          for (const box of preview.querySelectorAll('[data-etf-member]:checked')) symbols.push(resolved.items[Number(box.value)]);
+        }
+      } else {
+        autoFillEtf = symbols.length === 1 && !attempted && !extra.length;
+      }
+      symbols.push(...extra);
+      if (!symbols.length) { status.textContent = '请选择至少一个要添加的品种'; return; }
+      mutatePreset(dlg, async () => {
+        const result = await presetWrite(presetPath(group.id) + '/items', 'POST', {
+          symbols, autoFillEtf, mode: autoFillEtf ? 'add_both' : 'add_symbol', limit: PRESET_ETF_LIMIT,
+        });
+        return { group: result.group, refresh: group.id, message: '已添加 ' + result.addedCount + ' 个品种' };
+      });
+    };
+  }
+
+  function confirmDeletePresetGroup(group) {
+    const dlg = presetDialog('删除常见分组', `
+      <p>确定要删除分组「${esc(group.name)}」（共 ${esc(group.count || 0)} 个品种）吗？</p>
+      <p>${group.isCustom ? '自定义分组删除后将无法恢复。' : '内置分组删除后可随时通过“恢复默认”重新找回。'}</p>`, '确认删除', true);
+    dlg.querySelector('form').onsubmit = ev => {
+      ev.preventDefault();
+      mutatePreset(dlg, async () => {
+        await presetWrite(presetPath(group.id), 'DELETE');
+        return { refresh: group.id, message: '已删除分组「' + group.name + '」' };
+      });
+    };
+  }
+
+  function confirmResetPresetGroups(group = null) {
+    const dlg = presetDialog('恢复默认分组', group
+      ? `<p>恢复「${esc(group.name)}」的内置名称、分类和成分股？</p>`
+      : `<p>恢复内置常见分组。你可以选择是否保留自定义分组。</p>
+        <label class="wl-preset-checkbox"><input name="keepCustom" type="checkbox" checked>保留自定义分组</label>`, '确认恢复');
+    const form = dlg.querySelector('form');
+    form.onsubmit = ev => {
+      ev.preventDefault();
+      const keepCustom = form.elements.keepCustom?.checked ?? true;
+      mutatePreset(dlg, async () => {
+        await presetWrite(PRESET_API + '/reset', 'POST', { groupId: group?.id ?? null, keepCustom });
+        return { refresh: group?.id ?? null, message: '已恢复默认分组' };
+      });
+    };
+  }
+
+  function presetGroupMenu(btn, group) {
+    const edit = () => openPresetGroupDialog('edit', group);
+    menu(btn, [
+      { label: '重命名分组', run: edit, disabled: !group.canEdit },
+      { label: '编辑分组与成分股', run: edit, disabled: !group.canEdit },
+      { label: '添加 ETF / 个股', run: () => openAddPresetItemDialog(group), disabled: !group.canEdit },
+      ...(group.isModified && !group.isCustom ? [{ label: '恢复内置默认', run: () => confirmResetPresetGroups(group) }] : []),
+      { label: '删除分组', run: () => confirmDeletePresetGroup(group), disabled: !group.canDelete },
+    ]);
+  }
+
   function handleClick(ev) {
     const button=ev.target.closest('button'), rowEl=ev.target.closest('.wl-row'), sectionId=ev.target.closest('[data-section]')?.dataset.section;
     if(button?.dataset.mode) {view.mode=button.dataset.mode;saveView();render();if(view.mode==='preset')loadPresetIndex();else refreshQuotes(false);return;}
@@ -804,6 +1251,18 @@
     if(action==='presetRetry')loadPresetIndex();
     else if(action==='presetGroupRetry')selectPresetGroup(view.groupId);
     else if(action==='addPreset')addPresetSymbol(rowEl.dataset.symbol);
+    else if(action==='newPresetGroup')openPresetGroupDialog('create');
+    else if(action==='resetPresetGroups')confirmResetPresetGroups();
+    else if(action==='editPresetGroup' && presetGroup()?.canEdit)openPresetGroupDialog('edit', presetGroup());
+    else if(action==='addPresetItem' && presetGroup()?.canEdit)openAddPresetItemDialog(presetGroup());
+    else if(action==='deletePresetGroup' && presetGroup()?.canDelete)confirmDeletePresetGroup(presetGroup());
+    else if(action==='removePresetItem' && presetGroup()?.canEdit) {
+      const id = view.groupId, symbol = rowEl.dataset.symbol;
+      mutatePreset(null, async () => {
+        const group = await presetWrite(presetPath(id) + '/items/remove', 'POST', { symbol });
+        return { group, refresh: id, message: '已从分组移除 ' + code(catalogItem(symbol)) };
+      });
+    }
     else if(action==='benchmark'&&presetGroup()?.benchmarkSymbol)C.chooseSymbol(presetGroup().benchmarkSymbol);
     else if(action==='clearPresetSearch'){view.search='';saveView();render();panel.querySelector('.wl-preset-search input')?.focus();}
     else if(action==='flag') {const item=section.items.find(item=>item.symbol===rowEl.dataset.symbol),next=FLAGS[(FLAGS.indexOf(item.flag||'')+1)%FLAGS.length];if(next)item.flag=next;else delete item.flag;changed(false);}
@@ -930,7 +1389,13 @@
       view.search=ev.target.value;saveView();
       const scroll=panel.querySelector('.wl-scroll');scroll.innerHTML=presetRows();scroll.scrollTop=0;scheduleQuotes();
     });
-    panel.addEventListener('contextmenu',ev=>{const flag=ev.target.closest('.wl-flag');if(flag){ev.preventDefault();flagMenu(flag);}});
+    panel.addEventListener('contextmenu', ev => {
+      const btn = ev.target.closest('.wl-preset-groups [data-group]');
+      const group = btn && presetIndex?.groups.find(entry => entry.id === btn.dataset.group);
+      if (group) { ev.preventDefault(); presetGroupMenu(btn, group); return; }
+      const flag = ev.target.closest('.wl-flag');
+      if (flag) { ev.preventDefault(); flagMenu(flag); }
+    });
     panel.addEventListener('keydown',ev=>{const row=ev.target.closest('.wl-row');if(row&&!ev.target.closest('button')&&(ev.key==='Enter'||ev.key===' ')){ev.preventDefault();C.chooseSymbol(row.dataset.symbol);}});
     panel.addEventListener('dragstart',ev=>{const row=ev.target.closest('.wl-row');if(view.mode==='preset'||!row||ev.target.closest('button')){ev.preventDefault();return;}drag={symbol:row.dataset.symbol,section:row.dataset.section};ev.dataTransfer.effectAllowed='move';ev.dataTransfer.setData('text/plain',drag.symbol);row.classList.add('wl-dragging');});
     panel.addEventListener('dragover',ev=>{if(!drag)return;const section=ev.target.closest('.wl-section');if(section){ev.preventDefault();ev.dataTransfer.dropEffect='move';panel.querySelectorAll('.wl-drop-target').forEach(el=>el.classList.remove('wl-drop-target'));section.classList.add('wl-drop-target');}});

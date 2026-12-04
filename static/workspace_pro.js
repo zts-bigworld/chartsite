@@ -190,16 +190,64 @@
     saveSplitState();
   }
 
+  function syncSubChartDrawings(sc, overlaysOverride = null) {
+    const CS = window.ChartSite;
+    sc.chart.removeOverlay({ groupId: 'tv_drawings' });
+    if (!CS.getDrawingMtfSync?.() || !sc._bars?.length) return;
+    const overlays = overlaysOverride ?? (sc.symbol === CS.getCurrentSymbol()?.symbol ? CS.getOverlays() : []);
+    const unit = /[My]$/.test(sc.interval) ? 'M' : sc.interval.replace(/^\d+/, '');
+    for (const ov of overlays) {
+      if (ov.visible === false || ov.extendData?.visibility?.[unit] === false) continue;
+      try {
+        sc.chart.createOverlay({
+          ...ov, id: 'wsp_' + ov.id, groupId: 'tv_drawings', lock: true,
+          points: CS.mapOverlayPointsForBars(ov.points, sc._bars),
+        });
+      } catch (error) {
+        console.warn('Split chart drawing restore failed', ov.name, error);
+      }
+    }
+  }
+
+  async function refreshSubChartDrawings(sc) {
+    const CS = window.ChartSite;
+    const { symbol, interval, _bars } = sc;
+    const request = sc._drawingRequest = (sc._drawingRequest || 0) + 1;
+    if (!CS.getDrawingMtfSync?.() || !_bars?.length || sc._barsSymbol !== symbol || sc._barsInterval !== interval) {
+      syncSubChartDrawings(sc, []);
+      return;
+    }
+    if (symbol === CS.getCurrentSymbol()?.symbol) {
+      if (CS.getState().ready) syncSubChartDrawings(sc);
+      return;
+    }
+    const query = new URLSearchParams({ symbol, interval, sync: '1' });
+    try {
+      const data = await CS.api('/api/drawings?' + query);
+      if (subCharts.includes(sc) && request === sc._drawingRequest && sc._bars === _bars &&
+          sc.symbol === symbol && sc.interval === interval) syncSubChartDrawings(sc, data.overlays || []);
+    } catch (error) {
+      console.warn('Split chart drawings could not be loaded', error);
+    }
+  }
+
   function loadSubChartData(sc) {
-    if (!sc.symbol) return;
-    var CS = window.ChartSite;
-    CS.api('/api/klines?symbol=' + encodeURIComponent(sc.symbol) +
-      '&interval=' + encodeURIComponent(sc.interval) + '&limit=800')
+    const { symbol, interval } = sc;
+    if (!symbol) return;
+    const CS = window.ChartSite;
+    const request = sc._dataRequest = (sc._dataRequest || 0) + 1;
+    syncSubChartDrawings(sc, []);
+    const query = new URLSearchParams({ symbol, interval, limit: '800' });
+    CS.api('/api/klines?' + query)
       .then(function (data) {
+        if (!subCharts.includes(sc) || request !== sc._dataRequest) return;
         sc._bars = data.bars || [];
+        sc._barsSymbol = symbol;
+        sc._barsInterval = interval;
         sc.chart.applyNewData(sc._bars);
         try { sc.chart.createIndicator({ name: 'EMA', calcParams: [8, 13, 144, 169] }, true, { id: 'candle_pane' }); } catch (_) {}
         try { sc.chart.createIndicator('DIF_CCI_SIGNAL', true, null); } catch (_) {}
+        refreshSubChartDrawings(sc);
       })
       .catch(function () {});
   }
@@ -1208,6 +1256,7 @@
 
     /* ChartSite event wiring */
     CS.onEvent('symbolChanged', function (d) {
+      subCharts.forEach(refreshSubChartDrawings);
       if (zenActive) refreshZenExitLabel();
       var sym = d && d.symbol;
       updateMtfStrip(sym);
@@ -1227,6 +1276,17 @@
         refreshJournalMarkers();
       }
     });
+
+    const syncMatchingSubCharts = () => {
+      const symbol = CS.getCurrentSymbol()?.symbol;
+      for (const sc of subCharts) {
+        if (sc.symbol === symbol) refreshSubChartDrawings(sc);
+      }
+    };
+    for (const event of ['overlayDrawEnd', 'overlayChanged', 'overlayRemoved', 'barsLoaded']) {
+      CS.onEvent(event, syncMatchingSubCharts);
+    }
+    CS.onEvent('drawingMtfSyncChanged', () => subCharts.forEach(refreshSubChartDrawings));
 
     CS.onEvent('barsLoaded', function (d) {
       if (zenActive) refreshZenExitLabel();

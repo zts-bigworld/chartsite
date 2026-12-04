@@ -2781,6 +2781,7 @@
 
 
   const TOOL_SVGS = {
+    mtfSync: '<path d="M3 7a6 6 0 0 1 10-3l2 2m0-4v4h-4M15 11a6 6 0 0 1-10 3l-2-2m0 4v-4h4M9 6v3l2 1"/>',
     cursor_crosshair: '<circle cx="9" cy="9" r="3.5"/><path d="M9 1.5v3.5M9 13v3.5M1.5 9H5M13 9h3.5"/>',
     cursor_dot: '<circle cx="9" cy="9" r="2.2" fill="currentColor"/>',
     cursor_arrow: '<path d="M4 2.5 14 9.5l-4.5 1.2L12 15.5l-1.8.8-2.5-4.8L4 14Z"/>',
@@ -2917,9 +2918,9 @@
     chevronUp: '<path d="m4.5 11 4.5-4.5 4.5 4.5"/>',
   };
 
-  function iconSvg(name, size = 18) {
+  function iconSvg(name, size = 20) {
     const body = TOOL_SVGS[name] || TOOL_SVGS.segment;
-    return `<svg width="${size}" height="${size}" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${body}</svg>`;
+    return `<svg width="${size}" height="${size}" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${body}</svg>`;
   }
 
   // `pts` = user clicks needed (KLineChart totalStep - 1, multi-point tools report their max);

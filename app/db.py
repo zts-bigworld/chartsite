@@ -12,11 +12,16 @@ import time
 import math
 import uuid
 from contextlib import contextmanager
+from copy import deepcopy
 from pathlib import Path
 
 _DEFAULT_DB = Path("/opt/chartsite/data/charts.db")
 _LOCAL_DB = Path(__file__).resolve().parent.parent / "data" / "charts.db"
 DB_PATH = os.environ.get("CHARTSITE_DB") or (str(_DEFAULT_DB) if _DEFAULT_DB.parent.exists() else str(_LOCAL_DB))
+SYNC_DRAWINGS_INTERVAL = "__all__"
+DEFAULT_PRESET_GROUPS_STATE = {
+    "customCategories": [], "categoryOverrides": {}, "customGroups": {}, "groupOverrides": {},
+}
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS bars (
@@ -41,6 +46,12 @@ CREATE TABLE IF NOT EXISTS drawings (
 ) WITHOUT ROWID;
 
 CREATE TABLE IF NOT EXISTS watchlists (
+    id TEXT PRIMARY KEY,
+    payload TEXT NOT NULL,
+    updated_at INTEGER NOT NULL
+) WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS preset_groups_state (
     id TEXT PRIMARY KEY,
     payload TEXT NOT NULL,
     updated_at INTEGER NOT NULL
@@ -215,6 +226,85 @@ def load_drawings(symbol: str, interval: str) -> str | None:
             "SELECT payload FROM drawings WHERE symbol=? AND interval=?", (symbol, interval)
         ).fetchone()
     return row[0] if row else None
+
+
+def save_drawings_synced(symbol: str, overlays: list[dict]) -> None:
+    save_drawings(symbol, SYNC_DRAWINGS_INTERVAL, json.dumps(overlays, ensure_ascii=False))
+
+
+def load_drawings_synced(symbol: str) -> list[dict]:
+    raw = load_drawings(symbol, SYNC_DRAWINGS_INTERVAL)
+    if raw is not None:
+        overlays = json.loads(raw)
+        return overlays if isinstance(overlays, list) else []
+    with connect() as conn:
+        # Serialize migration with both legacy and synced saves.
+        conn.execute("BEGIN IMMEDIATE")
+        key = (symbol, SYNC_DRAWINGS_INTERVAL)
+        row = conn.execute("SELECT payload FROM drawings WHERE symbol=? AND interval=?", key).fetchone()
+        if row:
+            overlays = json.loads(row[0])
+            return overlays if isinstance(overlays, list) else []
+        rows = conn.execute(
+            "SELECT interval, payload, updated_at FROM drawings WHERE symbol=? AND interval!=?"
+            " ORDER BY updated_at ASC, interval ASC", key,
+        ).fetchall()
+        merged = {}
+        for interval, raw, _ in rows:
+            try:
+                overlays = json.loads(raw)
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(overlays, list):
+                continue
+            for index, overlay in enumerate(overlays):
+                if not isinstance(overlay, dict):
+                    continue
+                extension = overlay.get("extendData")
+                extension = dict(extension) if isinstance(extension, dict) else {}
+                extension.setdefault("sourceInterval", interval)
+                overlay_id = overlay.get("id")
+                identity = (interval, index) if overlay_id is None else json.dumps(overlay_id)
+                merged[identity] = dict(overlay, extendData=extension)
+        overlays = list(merged.values())
+        if overlays:
+            conn.execute(
+                "INSERT INTO drawings VALUES (?, ?, ?, ?)",
+                (*key, json.dumps(overlays, ensure_ascii=False), int(time.time())),
+            )
+        return overlays
+
+
+def _read_preset_groups_state(conn, id: str) -> dict:
+    row = conn.execute("SELECT payload FROM preset_groups_state WHERE id=?", (id,)).fetchone()
+    return deepcopy(DEFAULT_PRESET_GROUPS_STATE) | (json.loads(row[0]) if row else {})
+
+
+def load_preset_groups_state(id: str = "default") -> dict:
+    with connect() as conn:
+        return _read_preset_groups_state(conn, id)
+
+
+def _write_preset_groups_state(conn, payload: dict, id: str) -> None:
+    conn.execute(
+        "INSERT INTO preset_groups_state VALUES (?, ?, ?) ON CONFLICT(id) DO UPDATE SET"
+        " payload=excluded.payload, updated_at=excluded.updated_at",
+        (id, json.dumps(payload, ensure_ascii=False, allow_nan=False), int(time.time() * 1000)),
+    )
+
+
+def save_preset_groups_state(payload: dict, id: str = "default") -> None:
+    with connect() as conn:
+        _write_preset_groups_state(conn, payload, id)
+
+
+@contextmanager
+def edit_preset_groups_state():
+    with connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        state = _read_preset_groups_state(conn, "default")
+        yield state
+        _write_preset_groups_state(conn, state, "default")
 
 
 DEFAULT_WATCHLISTS = {
@@ -679,13 +769,52 @@ def export_workspace_db() -> dict:
         for table in ("watchlists", "drawings", "alerts", "custom_symbols", "journal_entries",
                       "portfolio_trades", "radar_rules"):
             tables[table] = [dict(r) for r in conn.execute(f"SELECT * FROM {table}").fetchall()]
+        preset_groups_state = _read_preset_groups_state(conn, "default")
     watchlists = next((json.loads(r["payload"]) for r in tables["watchlists"] if r["id"] == "default"), None)
     return {"version": 1, "exportedAt": int(time.time() * 1000), "watchlists": watchlists,
             "drawings": tables["drawings"], "alerts": [_decode_record(r) for r in tables["alerts"]],
             "customSymbols": [json.loads(r["payload"]) for r in tables["custom_symbols"]],
             "journal": [_decode_record(r) for r in tables["journal_entries"]],
             "portfolioTrades": tables["portfolio_trades"],
-            "radarRules": [_decode_record(r) for r in tables["radar_rules"]]}
+            "radarRules": [_decode_record(r) for r in tables["radar_rules"]],
+            "presetGroupsState": preset_groups_state}
+
+
+def _validate_preset_groups_state(state: dict) -> None:
+    def nonempty(value):
+        return isinstance(value, str) and bool(value.strip())
+
+    if not isinstance(state, dict):
+        raise ValueError("presetGroupsState must be an object")
+    state = DEFAULT_PRESET_GROUPS_STATE | state
+    categories = state["customCategories"]
+    if not isinstance(categories, list) or not all(
+        isinstance(entry, dict) and all(nonempty(entry.get(k)) for k in ("id", "label"))
+        for entry in categories
+    ):
+        raise ValueError("invalid preset group customCategories")
+    if len({entry["id"] for entry in categories}) != len(categories):
+        raise ValueError("duplicate preset category id")
+    for key in ("categoryOverrides", "customGroups", "groupOverrides"):
+        records = state[key]
+        if not isinstance(records, dict):
+            raise ValueError(f"invalid preset group {key}")
+        for id, record in records.items():
+            if not nonempty(id) or not isinstance(record, dict):
+                raise ValueError(f"invalid preset group {key} record")
+            if key == "customGroups" and not all(nonempty(record.get(k)) for k in ("name", "categoryId")):
+                raise ValueError("custom group requires a name and categoryId")
+            for field in ("name", "shortName", "categoryId", "benchmarkSymbol", "label"):
+                if field in record and not isinstance(record[field], str):
+                    raise ValueError(f"invalid preset group {field}")
+            if "deleted" in record and not isinstance(record["deleted"], bool):
+                raise ValueError("invalid preset group deleted flag")
+            if "updatedAt" in record and type(record["updatedAt"]) is not int:
+                raise ValueError("invalid preset group updatedAt")
+            if "items" in record and (not isinstance(record["items"], list) or not all(
+                isinstance(item, dict) and nonempty(item.get("symbol")) for item in record["items"]
+            )):
+                raise ValueError("invalid preset group items")
 
 
 def _validate_workspace_watchlists(value: dict) -> None:
@@ -721,6 +850,8 @@ def import_workspace_db(payload: dict) -> dict:
         raise ValueError("unsupported workspace backup version")
     # Reject non-JSON objects and nonfinite numeric values before touching storage.
     json.dumps(payload, ensure_ascii=False, allow_nan=False)
+    if "presetGroupsState" in payload:
+        _validate_preset_groups_state(payload["presetGroupsState"])
     mapping = {"drawings": "drawings", "alerts": "alerts", "customSymbols": "custom_symbols",
                "journal": "journal_entries", "portfolioTrades": "portfolio_trades", "radarRules": "radar_rules"}
     staged = {}
@@ -795,6 +926,8 @@ def import_workspace_db(payload: dict) -> dict:
         _validate_workspace_watchlists(watchlists)
     counts = {"watchlists": 0, **{key: len(staged[table]) for key, table in mapping.items()}}
     with connect() as conn:
+        if "presetGroupsState" in payload:
+            _write_preset_groups_state(conn, payload["presetGroupsState"], "default")
         if watchlists is not None:
             existing = conn.execute("SELECT payload FROM watchlists WHERE id='default'").fetchone()
             current = json.loads(existing[0]) if existing else {"lists": []}

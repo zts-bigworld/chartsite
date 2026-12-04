@@ -20,14 +20,13 @@ from fastapi.responses import FileResponse, JSONResponse, Response, StreamingRes
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import alerts, db, news
+from . import alerts, db, news, preset_groups
 from . import formulas, fundamentals, screener
 from . import backtest, heatmap, macro, portfolio, radar, realtime, rrg
 from .config import WATCHLIST, display_name, intervals_for
 from .history import load_bars
 from .intervals import parse_interval, resolve_plan
 from .universe import CURATED, FIXED, SEEDS, instruments, resolve_instrument, search_instruments
-from .preset_groups import get_preset_group, list_preset_group_summaries
 from .quotes import get_quotes
 from .security import (
     RateLimitMiddleware,
@@ -120,17 +119,96 @@ def catalog() -> JSONResponse:
 @app.get("/api/preset-groups")
 def preset_group_summaries() -> JSONResponse:
     return JSONResponse(
-        list_preset_group_summaries(),
-        headers={"Cache-Control": "public, max-age=300"},
+        preset_groups.list_preset_group_summaries(),
+        headers={"Cache-Control": "no-store"},
     )
 
 
+class PresetGroupUpdateIn(BaseModel):
+    name: str | None = None
+    short_name: str | None = Field(None, alias="shortName")
+    category_id: str | None = Field(None, alias="categoryId")
+    new_category_label: str | None = Field(None, alias="newCategoryLabel")
+    benchmark_symbol: str | None = Field(None, alias="benchmarkSymbol")
+    items: list[dict | str] | None = None
+
+
+class PresetGroupCreateIn(PresetGroupUpdateIn):
+    name: str
+    short_name: str = Field("", alias="shortName")
+    category_id: str = Field("", alias="categoryId")
+    new_category_label: str = Field("", alias="newCategoryLabel")
+    benchmark_symbol: str = Field("", alias="benchmarkSymbol")
+    auto_fill_constituents: bool = Field(True, alias="autoFillConstituents")
+    limit: int = Field(25, ge=1, le=100)
+
+
+class PresetGroupResetIn(BaseModel):
+    group_id: str | None = Field(None, alias="groupId")
+    keep_custom: bool = Field(True, alias="keepCustom")
+
+
+class PresetGroupAddItemsIn(BaseModel):
+    symbols: list[dict | str]
+    auto_fill_etf: bool = Field(False, alias="autoFillEtf")
+    mode: str = "add_both"
+    limit: int = Field(25, ge=1, le=100)
+
+
+class PresetGroupRemoveItemIn(BaseModel):
+    symbol: str
+
+
+def _preset_group_action(action, *args, **kwargs) -> dict:
+    try:
+        return action(*args, **kwargs)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="分组不存在") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/preset-groups/resolve-constituents")
+def preset_group_resolve(symbol: str = Query(...), limit: int = Query(25, ge=1, le=100)) -> dict:
+    return _preset_group_action(preset_groups.resolve_etf_constituents, symbol, limit)
+
+
+@app.post("/api/preset-groups/reset")
+def preset_group_reset(payload: PresetGroupResetIn | None = None) -> dict:
+    return preset_groups.reset_preset_groups(**(payload or PresetGroupResetIn()).model_dump())
+
+
+@app.post("/api/preset-groups")
+def preset_group_create(payload: PresetGroupCreateIn) -> dict:
+    return _preset_group_action(preset_groups.create_preset_group, **payload.model_dump())
+
+
 @app.get("/api/preset-groups/{group_id}")
-def preset_group_detail(group_id: str) -> dict:
-    group = get_preset_group(group_id)
+def preset_group_detail(group_id: str) -> JSONResponse:
+    group = preset_groups.get_preset_group(group_id)
     if group is None:
         raise HTTPException(status_code=404, detail="分组不存在")
-    return group
+    return JSONResponse(group, headers={"Cache-Control": "no-store"})
+
+
+@app.put("/api/preset-groups/{group_id}")
+def preset_group_update(group_id: str, payload: PresetGroupUpdateIn) -> dict:
+    return _preset_group_action(preset_groups.update_preset_group, group_id, **payload.model_dump())
+
+
+@app.post("/api/preset-groups/{group_id}/items")
+def preset_group_add_items(group_id: str, payload: PresetGroupAddItemsIn) -> dict:
+    return _preset_group_action(preset_groups.add_items_to_preset_group, group_id, **payload.model_dump())
+
+
+@app.post("/api/preset-groups/{group_id}/items/remove")
+def preset_group_remove_item(group_id: str, payload: PresetGroupRemoveItemIn) -> dict:
+    return _preset_group_action(preset_groups.remove_item_from_preset_group, group_id, payload.symbol)
+
+
+@app.delete("/api/preset-groups/{group_id}")
+def preset_group_delete(group_id: str) -> dict:
+    return _preset_group_action(preset_groups.delete_preset_group, group_id)
 
 
 @app.get("/api/screener")
@@ -371,18 +449,26 @@ class DrawingsIn(BaseModel):
     symbol: str
     interval: str
     overlays: list[dict]
+    sync: bool = False
 
 
 @app.get("/api/drawings")
-def get_drawings(symbol: str = Query(...), interval: str = Query(...)) -> dict:
+def get_drawings(symbol: str = Query(...), interval: str = Query(...), sync: bool = Query(False)) -> dict:
+    if sync or interval == db.SYNC_DRAWINGS_INTERVAL:
+        return {"symbol": symbol, "interval": interval, "sync": True,
+                "overlays": db.load_drawings_synced(symbol)}
     raw = db.load_drawings(symbol, interval)
-    return {"symbol": symbol, "interval": interval, "overlays": json.loads(raw) if raw else []}
+    return {"symbol": symbol, "interval": interval, "sync": False, "overlays": json.loads(raw) if raw else []}
 
 
 @app.post("/api/drawings")
 def post_drawings(payload: DrawingsIn) -> dict:
-    db.save_drawings(payload.symbol, payload.interval, json.dumps(payload.overlays, ensure_ascii=False))
-    return {"ok": True, "count": len(payload.overlays)}
+    sync = payload.sync or payload.interval == db.SYNC_DRAWINGS_INTERVAL
+    if sync:
+        db.save_drawings_synced(payload.symbol, payload.overlays)
+    else:
+        db.save_drawings(payload.symbol, payload.interval, json.dumps(payload.overlays, ensure_ascii=False))
+    return {"ok": True, "sync": sync, "count": len(payload.overlays)}
 
 
 class AlertCreateIn(BaseModel):
