@@ -1,0 +1,29 @@
+# 虚拟环境
+venv/
+
+# Python 缓存
+__pycache__/
+*.py[cod]
+
+# 密钥与环境变量：绝不入库
+.env
+.env.*
+!.env.example
+
+# 备份与暂存目录
+.backup-*/
+.stage-*/
+.deploy-backups/
+
+# 数据库运行态附属文件与备份
+*.bak
+*.db-wal
+*.db-shm
+
+# 系统与编辑器
+.DS_Store
+Thumbs.db
+*.log
+
+# 代码备份文件
+*.bak-*
