@@ -36,6 +36,8 @@ _FUT_ROOTS = {
     "CC": "COCOA", "CT": "COTTON",
 }
 _ALIASES = {
+    "XAU_SPOT": "XAUUSD", "XAG_SPOT": "XAGUSD",
+    "LONDON_GOLD": "XAUUSD", "LONDON_SILVER": "XAGUSD",
     "GOLD": "XAUUSD", "XAU": "XAUUSD", "SILVER": "XAGUSD", "XAG": "XAGUSD",
     "USOIL": "USOUSD", "WTI": "USOUSD", "UKOIL": "BRENT", "SPX500": "SPX", "US500": "SPX",
     "NAS100": "NDX", "US100": "NDX", "US30": "DJI", "DJIA": "DJI", "USDX": "DXY",

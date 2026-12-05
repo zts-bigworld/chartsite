@@ -29,12 +29,13 @@
   let showMatrix  = rdLS('chartsite.corrMatrix.v1', false);
 
   /* ---- Dialog state ---- */
-  let dialog, input, results, tabs, title;
+  let dialog, input, results, tabs, title, clearBtn, caption;
   let matches = [], selected = 0, filter = 'all', options = {}, returnFocus;
   let formulaBarVisible = false;
   let searchSeq = 0, searchTimer = null;
 
   /* ---- Comparison state ---- */
+  const MAIN_COMPARE_LINE_COLOR = '#131722';
   let comparisons = [], generation = 0;
   let _visStats = null, _lastVisRange = null, _rafPending = false;
   let _offsetChart = null, _offsetDistance = null;
@@ -71,6 +72,10 @@
     return false;
   }
 
+  function syncClearBtn() {
+    clearBtn.hidden = !input.value;
+  }
+
   /* ---- Dialog construction ---- */
   function buildDialog() {
     dialog = document.createElement('div');
@@ -82,7 +87,8 @@
   <header><h2 id="symbolSearchTitle"></h2><button class="search-close" aria-label="关闭">${CS.icon('close')}</button></header>
   <div class="search-field">
     ${CS.icon('search')}
-    <input id="globalSymbolQuery" placeholder="搜索代码、商品、中文名称或输入公式如 NDX/XAUUSD" autocomplete="off" aria-label="搜索" role="combobox" aria-autocomplete="list" aria-controls="symbolSearchResults" aria-expanded="true">
+    <input id="globalSymbolQuery" placeholder="搜索代码、名称，或输入公式（如 NDX/XAUUSD）" autocomplete="off" aria-label="搜索" role="combobox" aria-autocomplete="list" aria-controls="symbolSearchResults" aria-expanded="true">
+    <button type="button" class="search-clear-btn" aria-label="清空搜索" title="清空" hidden>${CS.icon('close')}</button>
     <button type="button" class="search-formula-btn" title="公式计算器" aria-label="公式计算器" aria-expanded="false"><svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="1.5" y="1.5" width="13" height="13" rx="2"/><path d="M4 4h3M4 8h8M4 12h8M11 4h1"/></svg></button>
   </div>
   <div class="search-formula-bar" hidden>
@@ -102,15 +108,21 @@
     </div>
   </div>
   <nav class="search-market-tabs" aria-label="市场筛选"></nav>
-  <div class="search-results-caption">商品 <span>数据源 / 市场</span></div>
+  <div class="search-results-caption"><span class="search-results-count">商品</span><span>数据源 / 市场</span></div>
   <div id="symbolSearchResults" class="search-results" role="listbox"></div>
-  <footer>方向键选择 · Enter 确认 · Esc 关闭</footer>
+  <footer><span><kbd>↑</kbd><kbd>↓</kbd> 选择</span><span><kbd>Enter</kbd> 确认</span><span><kbd>Esc</kbd> 关闭</span></footer>
 </section>`;
     document.body.append(dialog);
     input   = dialog.querySelector('#globalSymbolQuery');
     results = dialog.querySelector('.search-results');
     tabs    = dialog.querySelector('nav');
     title   = dialog.querySelector('h2');
+    clearBtn = dialog.querySelector('.search-clear-btn');
+    caption = dialog.querySelector('.search-results-count');
+    clearBtn.onclick = () => {
+      input.value = ''; syncClearBtn(); selected = 0;
+      input.focus(); renderResults(true);
+    };
 
     const formulaBar = dialog.querySelector('.search-formula-bar');
     const formulaBtn = dialog.querySelector('.search-formula-btn');
@@ -130,6 +142,7 @@
         const op = btn.dataset.op;
         const s = input.selectionStart, e2 = input.selectionEnd;
         input.value = input.value.slice(0, s) + op + input.value.slice(e2);
+        syncClearBtn();
         input.setSelectionRange(s + op.length, s + op.length);
         input.focus(); selected = 0; renderResults(false);
       };
@@ -138,11 +151,13 @@
     dialog.querySelectorAll('.search-formula-chip').forEach(btn => {
       btn.onclick = () => {
         input.value = btn.dataset.expr;
+        syncClearBtn();
         input.focus(); selected = 0; renderResults(true);
       };
     });
 
     input.oninput = () => {
+      syncClearBtn();
       const raw = input.value.trim();
       if (looksLikeFormula(raw) && !formulaBarVisible) {
         formulaBarVisible = true;
@@ -161,7 +176,7 @@
       }
       if (e.key === 'Enter' && e.target === input) { e.preventDefault(); pick(matches[selected]); return; }
       if (e.key === 'Tab') {
-        const focusable = [...dialog.querySelectorAll('button,input')].filter(x => !x.disabled);
+        const focusable = [...dialog.querySelectorAll('button,input')].filter(x => !x.disabled && !x.hidden && x.offsetParent !== null);
         const first = focusable[0], last = focusable.at(-1);
         if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
         else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
@@ -186,6 +201,7 @@
 
   function drawRows(items, emptyText) {
     matches = (items || []).filter(s => s && s.chart !== 'line');
+    caption.textContent = matches.length ? '商品 · ' + matches.length + ' 项' : '商品';
     if (selected >= matches.length) selected = Math.max(0, matches.length - 1);
     tabs.querySelectorAll('button').forEach(b => {
       b.classList.toggle('on', b.dataset.market === filter);
@@ -218,7 +234,7 @@
       text.append(code, name);
       const source = document.createElement('span'); source.className = 'search-result-source';
       source.textContent = isFormula ? '' : (s.source || '');
-      const market = document.createElement('small');
+      const market = document.createElement('small'); market.className = 'search-market-tag';
       market.textContent = isFormula ? '合成公式' : (CS.getMarketLabel?.(s.market) || markets[s.market] || s.market || '');
       source.append(market);
       row.append(badge, text, source);
@@ -322,7 +338,7 @@
     if (!dialog) buildDialog();
     options = opts || {}; returnFocus = document.activeElement;
     title.textContent = options.title || (options.mode === 'compare' ? '对比或叠加商品' : options.mode === 'watchlist' ? '添加到观察清单' : '搜索商品');
-    filter = 'all'; input.value = ''; selected = 0;
+    filter = 'all'; input.value = ''; syncClearBtn(); selected = 0;
     // Reset formula bar
     formulaBarVisible = false;
     const fb = dialog.querySelector('.search-formula-bar'), fbtn = dialog.querySelector('.search-formula-btn');
@@ -366,6 +382,11 @@
     if (!slice.length) return null;
     let mainMin = Infinity, mainMax = -Infinity;
     for (const b of slice) {
+      if (comparisons.length && Number.isFinite(b.close)) {
+        mainMin = Math.min(mainMin, b.close);
+        mainMax = Math.max(mainMax, b.close);
+        continue;
+      }
       if (Number.isFinite(b.low))  mainMin = Math.min(mainMin, b.low);
       if (Number.isFinite(b.high)) mainMax = Math.max(mainMax, b.high);
       if ((!Number.isFinite(b.low) || !Number.isFinite(b.high)) && Number.isFinite(b.close)) {
@@ -531,8 +552,37 @@
     chart.setOffsetRightDistance(distance);
   }
 
+  function syncMainSeriesStyle(chart) {
+    if (!chart) return;
+    if (comparisons.length) {
+      chart.setStyles({
+        candle: {
+          type: 'area',
+          area: {
+            lineSize: 1.8,
+            lineColor: MAIN_COMPARE_LINE_COLOR,
+            value: 'close',
+            smooth: false,
+            backgroundColor: [
+              { offset: 0, color: 'rgba(19, 23, 34, 0)' },
+              { offset: 1, color: 'rgba(19, 23, 34, 0)' },
+            ],
+            point: { show: false },
+          },
+        },
+      });
+      CS._compareLineMode = true;
+    } else {
+      const { candleStyle } = CS.getState();
+      const type = candleStyle === 'heikin_ashi' ? 'candle_solid' : (candleStyle || 'candle_solid');
+      chart.setStyles({ candle: { type } });
+      CS._compareLineMode = false;
+    }
+  }
+
   function applyComparisons() {
     const chart = CS.getChart(); if (!chart) return;
+    syncMainSeriesStyle(chart);
     syncComparisonOffset(chart);
     chart.removeIndicator('candle_pane', 'COMPARE_OVERLAY');
     if (comparisons.length && comparisons.some(c => c.bars.length)) {
@@ -593,6 +643,12 @@
     const corrs = getLiveCorrelations();
     const state = CS.getState(), mainBars = state.customBars || state.bars;
     const mainItem = state.symbols.find(s => s.symbol === state.symbol);
+    const mainChip = document.createElement('span'); mainChip.className = 'compare-chip';
+    const mainDot = document.createElement('i'); mainDot.style.backgroundColor = MAIN_COMPARE_LINE_COLOR;
+    const mainLabel = document.createElement('span');
+    mainLabel.textContent = (mainItem ? CS.shortCode(mainItem) : state.symbol) + ' (主线)';
+    mainChip.append(mainDot, mainLabel);
+    legend.append(mainChip);
 
     for (let idx = 0; idx < comparisons.length; idx++) {
       const c = comparisons[idx];
@@ -855,6 +911,7 @@
     if (run !== generation) return;
     const state = CS.getState();
     comparisons = comparisons.filter(c => c.symbol !== state.symbol && state.symbols.some(s => s.symbol === c.symbol));
+    if (Boolean(comparisons.length) !== Boolean(CS._compareLineMode)) syncMainSeriesStyle(CS.getChart());
     remember(); renderLegend();
     await Promise.all(comparisons.map(async c => {
       const item = state.symbols.find(x => x.symbol === c.symbol);

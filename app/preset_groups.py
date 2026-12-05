@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import csv
 import json
 import os
 import re
@@ -66,6 +67,9 @@ GROUPS = (
     ("eu_stoxx50", "europe", "欧洲斯托克50 (STOXX50)", "欧洲50", "INDEX:STOXX50E", 48, 50),
     ("us_spx500", "us_index", "标普500 (SPX500)", "SPX500", "INDEX:SPX", 500, None),
     ("us_ndx100", "us_index", "纳斯达克100 (NDX100)", "NDX100", "INDEX:NDX", 100, None),
+    ("us_dji", "us_index", "道琼斯30 (DJI)", "DJI", "INDEX:DJI", 28, 32),
+    ("us_rut2000", "us_index", "罗素2000 (RUT2000)", "罗素2000", "INDEX:RUT", 1500, 2200),
+    ("us_ixic", "us_index", "纳斯达克综合 (IXIC)", "纳指综合", "INDEX:IXIC", 2000, 4500),
 )
 ETFS = {
     "SPY": "标普500",
@@ -79,6 +83,43 @@ ETFS = {
     "SMH": "半导体",
     "IWM": "罗素2000",
 }
+ETF_CN_LABELS: dict[str, str] = {
+    **ETFS,
+    "MAGS": "美股七巨头",
+    "QUAL": "美国质量因子",
+    "MTUM": "美国动量因子",
+    "DBC": "大宗商品指数",
+    "USMV": "美国低波动因子",
+    "MOAT": "晨星宽护城河",
+    "RSP": "标普500等权重",
+    "VOO": "标普500",
+    "IVV": "标普500",
+    "DIA": "道琼斯30",
+    "SOXX": "费城半导体",
+    "ARKK": "方舟创新",
+    "TLT": "20年期美债",
+    "GLD": "黄金",
+    "SLV": "白银",
+    "USO": "原油",
+    "HYG": "高收益公司债",
+    "LQD": "投资级公司债",
+    "KWEB": "中概互联",
+    "FXI": "中国大盘股",
+    "EEM": "新兴市场",
+    "EFA": "发达市场",
+    "VNQ": "美国房地产",
+    "XBI": "生物科技",
+    **{k: f"{zh}板块" for k, (zh, _) in US_SECTORS.items()},
+}
+US_INDEX_GROUPS = {benchmark: group_id for group_id, category, _, _, benchmark, _, _ in GROUPS
+                   if category == "us_index"}
+NEW_US_INDEX_GROUPS = {"us_dji", "us_rut2000", "us_ixic"}
+DJI_FALLBACK = (
+    "AAPL", "AMGN", "AMZN", "AXP", "BA", "CAT", "CRM", "CSCO", "CVX", "DIS",
+    "GS", "HD", "HON", "IBM", "JNJ", "JPM", "KO", "MCD", "MMM", "MRK",
+    "MSFT", "NKE", "NVDA", "PG", "SHW", "TRV", "UNH", "V", "VZ", "WMT",
+)
+
 GROUPS += tuple(
     (f"etf_{ticker.lower()}", "us_etf", f"{ticker} · {name} ETF 主要持仓",
      ticker, f"US:{ticker}", 15, 30)
@@ -424,14 +465,26 @@ def get_preset_group(group_id: str) -> dict | None:
     return _group_detail(group_id, db.load_preset_groups_state())
 
 
+def etf_group_display_name(ticker: str) -> tuple[str, str]:
+    ticker = ticker.upper()
+    cn_label = ETF_CN_LABELS.get(ticker)
+    return (cn_label, f"{ticker} · {cn_label} ETF 主要持仓") if cn_label else ("", "")
+
+
 def resolve_etf_constituents(symbol_or_ticker: str, limit: int = 25) -> dict:
-    symbol = _normalize_symbol_input(symbol_or_ticker)
+    index_symbol = symbol_or_ticker.strip().upper() if isinstance(symbol_or_ticker, str) else ""
+    if ":" not in index_symbol:
+        index_symbol = f"INDEX:{index_symbol}"
+    index_group = US_INDEX_GROUPS.get(index_symbol)
+    symbol = index_symbol if index_group else _normalize_symbol_input(symbol_or_ticker)
     ticker = symbol.split(":", 1)[-1]
     limit = max(1, min(100, limit))
     instrument = universe.resolve_instrument(symbol)
     name = instrument["name"] if instrument else ticker
     source, items = "none", []
     ids = {f"etf_{ticker.lower()}", f"sector_{ticker.lower()}"}
+    if index_group:
+        ids = {index_group}
     data_groups = [
         group for group in _data()["groups"]
         if group["id"] != "us_sector_etf_11" and
@@ -460,8 +513,10 @@ def resolve_etf_constituents(symbol_or_ticker: str, limit: int = 25) -> dict:
                 items = _normalize_items(members, limit=limit, skip_unresolved=True)
     for item in items:
         item.setdefault("weight", None)
+    cn_label, suggested_name = etf_group_display_name(ticker)
     return {"ok": bool(items), "symbol": symbol, "ticker": ticker, "etfName": name,
-            "source": source if items else "none", "count": len(items), "items": items}
+            "source": source if items else "none", "count": len(items), "items": items,
+            "cnLabel": cn_label, "suggestedGroupName": suggested_name}
 
 
 def _select_category(state: dict, category_id: str, label: str) -> str:
@@ -784,9 +839,73 @@ def _cn_members(catalog: set[str]) -> dict:
                 cn_szse=szse, cn_chinext=chinext, cn_star=star)
 
 
-def _index_members(group_id: str):
+def _tv_index_members(symbolset: str, limit: int = 4500) -> list[tuple[str, str, list[str]]]:
+    response = requests.post(
+        "https://scanner.tradingview.com/america/scan",
+        headers=HEADERS,
+        json={
+            "symbols": {"symbolset": [symbolset]},
+            "columns": ["name", "description", "market_cap_basic"],
+            "sort": {"sortBy": "market_cap_basic", "sortOrder": "desc"},
+            "range": [0, limit],
+        },
+        timeout=(5, 25),
+    )
+    response.raise_for_status()
+    members = []
+    for row in response.json().get("data") or []:
+        values = row.get("d") or []
+        ticker = str(values[0] or "").strip() if values else ""
+        if ticker:
+            company = str(values[1]).strip() if len(values) > 1 and values[1] else ""
+            members.append((ticker, company or ticker, []))
+    return members
+
+
+def _nasdaq_listed_members() -> list[tuple[str, str, list[str]]]:
+    rows = csv.DictReader(_download(universe.US_NASDAQ_URL).splitlines(), delimiter="|")
+    members = []
+    for row in rows:
+        if row["Test Issue"] != "N" or row["ETF"] != "N":
+            continue
+        symbol = row["Symbol"]
+        if not re.fullmatch(r"[A-Z]{1,5}", symbol):
+            continue
+        name = row["Security Name"].strip()
+        if len(symbol) == 5 and symbol[-1] in "WRU" and re.search(r"\b(?:warrants?|rights?|units?)\b", name, re.I):
+            continue
+        members.append((symbol, name, []))
+    return members
+
+
+def _index_members(group_id: str) -> tuple[list[tuple[str, str, list[str]]], str]:
     ticker = ("ticker", "symbol")
     company = ("company", "company name", "name", "security")
+    if group_id == "us_dji":
+        try:
+            rows = _wiki_members("Dow_Jones_Industrial_Average", ticker, company, table_id=None)
+        except requests.RequestException:
+            rows = []
+        wiki = [(code, name, links) for (code, links), (name, _) in rows]
+        if len({candidate[0] for code, _, links in wiki if (candidate := _yahoo_symbol(group_id, code, links))}) >= 28:
+            return wiki, "Wikipedia"
+        try:
+            scanner = _tv_index_members("SYML:DJ;DJI", 50)
+        except requests.RequestException:
+            scanner = []
+        if len({candidate[0] for code, _, links in scanner if (candidate := _yahoo_symbol(group_id, code, links))}) >= 28:
+            return scanner, "TradingView"
+        return [(code, code, []) for code in DJI_FALLBACK], "DJI fallback"
+    if group_id == "us_rut2000":
+        return _tv_index_members("SYML:TVC;RUT", 2500), "TradingView"
+    if group_id == "us_ixic":
+        try:
+            scanner = _tv_index_members("SYML:NASDAQ;IXIC", 4500)
+        except requests.RequestException:
+            scanner = []
+        if len(scanner) >= 2000:
+            return scanner, "TradingView"
+        return _nasdaq_listed_members(), "Nasdaq Trader"
     pages = {
         "hk_hsi": "Hang_Seng_Index",
         "kr_kospi": "KOSPI_200",
@@ -799,7 +918,7 @@ def _index_members(group_id: str):
     if group_id == "jp_n225":
         page = _page(_download(WIKI + "Nikkei_225"))
         if page.jp:
-            return [(code, name, []) for code, name in page.jp]
+            return [(code, name, []) for code, name in page.jp], "Wikipedia"
         rows = _table_rows(page, (ticker + ("code",), company), "constituents")
     elif group_id == "us_ndx100":
         rows = _wiki_members("Nasdaq-100", ticker, company)
@@ -808,7 +927,7 @@ def _index_members(group_id: str):
             rows = _wiki_members("List_of_NASDAQ-100_companies", ticker, company, table_id=None)
     else:
         rows = _wiki_members(pages[group_id], ticker, company)
-    return [(code, name, links) for (code, links), (name, _) in rows]
+    return [(code, name, links) for (code, links), (name, _) in rows], "Wikipedia"
 
 
 def _yahoo_symbol(group_id: str, raw: str, links: list[str]):
@@ -844,7 +963,9 @@ def _yahoo_symbol(group_id: str, raw: str, links: list[str]):
         if re.fullmatch(r"[A-Z0-9][A-Z0-9-]{0,13}\.(?:L|DE|PA|AS|MC|MI|HE|BR)", code):
             return f"EU:{code}", code, "eu"
     else:
-        code = code.replace(".", "-")
+        if group_id in NEW_US_INDEX_GROUPS and re.search(r"[./-][WRU]$", code):
+            return None
+        code = code.replace(".", "-").replace("/", "-")
         if re.fullmatch(r"[A-Z][A-Z0-9-]{0,11}", code):
             return f"US:{code}", code, "us"
     return None
@@ -892,24 +1013,32 @@ def _etf_members(ticker: str, catalog: set[str]):
     return best, "StockAnalysis (fallback)"
 
 
-def _build_data() -> dict:
+def _build_data(only: set[str] | None = None) -> dict:
     catalog = {item["symbol"] for rows in universe._groups().values() for item in rows}
     if not catalog:
         raise RuntimeError(f"Catalog is missing or empty: {universe.CATALOG}")
     resolved = universe.instruments()
-    extra = {}
+    existing_data = _data()
+    existing_groups = {g["id"]: deepcopy(g) for g in existing_data.get("groups", [])}
+    extra = deepcopy(existing_data.get("extra_instruments", {})) if only else {}
     groups = []
-    with ThreadPoolExecutor(max_workers=8) as pool:
+    need_cn = any(gid.startswith("cn_") and (not only or gid in only) for gid, *_ in GROUPS)
+    with ThreadPoolExecutor(max_workers=6) as pool:
         jobs = {
             group_id: (
                 pool.submit(_etf_members, short, catalog) if category == "us_etf"
                 else pool.submit(_index_members, group_id)
             )
             for group_id, category, _, short, _, _, _ in GROUPS
-            if not group_id.startswith("cn_")
+            if not group_id.startswith("cn_") and (not only or group_id in only)
         }
-        cn = _cn_members(catalog)
+        cn = _cn_members(catalog) if need_cn else {}
         for group_id, category, name, short, benchmark, minimum, maximum in GROUPS:
+            if only and group_id not in only:
+                cached = existing_groups.get(group_id)
+                if cached is not None:
+                    groups.append(cached)
+                    continue
             if group_id in cn:
                 items = [{"symbol": symbol} for symbol in cn[group_id]]
                 source = "BaoStock"
@@ -917,10 +1046,22 @@ def _build_data() -> dict:
                 items, source = jobs[group_id].result()
             else:
                 members = {}
-                for raw, company, links in jobs[group_id].result():
+                try:
+                    rows, source = jobs[group_id].result()
+                except requests.RequestException:
+                    cached = existing_groups.get(group_id)
+                    if cached is not None and not only:
+                        groups.append(cached)
+                        for it in cached.get("items", []):
+                            sym = it["symbol"]
+                            if sym in existing_data.get("extra_instruments", {}):
+                                extra.setdefault(sym, deepcopy(existing_data["extra_instruments"][sym]))
+                        continue
+                    raise
+                for raw, company, links in rows:
                     candidate = _yahoo_symbol(group_id, raw, links)
                     if candidate is None:
-                        if raw and company:
+                        if group_id not in NEW_US_INDEX_GROUPS and raw and company:
                             raise RuntimeError(f"{group_id}: invalid constituent code {raw!r}")
                         continue
                     symbol, code, market = candidate
@@ -930,7 +1071,6 @@ def _build_data() -> dict:
                             symbol, label, market, "Yahoo Finance", list(universe.YAHOO_INTERVALS), code=code))
                     members[symbol] = {"symbol": symbol}
                 items = list(members.values())
-                source = "Wikipedia"
             if len(items) < minimum or (maximum is not None and len(items) > maximum):
                 raise RuntimeError(f"{group_id}: got {len(items)}, expected {minimum}–{maximum or '∞'}")
             if benchmark not in resolved:
@@ -961,8 +1101,9 @@ def _write_data(data: dict) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--refresh", action="store_true", required=True)
-    parser.parse_args()
-    data = _build_data()
+    parser.add_argument("--only", nargs="+", default=None, help="Refresh only specific group IDs and preserve others")
+    args = parser.parse_args()
+    data = _build_data(set(args.only) if args.only else None)
     _write_data(data)
     for group in data["groups"]:
         examples = ", ".join(item["symbol"] for item in group["items"][:3])

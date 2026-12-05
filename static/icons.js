@@ -3,6 +3,7 @@
   'use strict';
 
   const PATHS = {
+    keyboard: '<rect x="2" y="4.5" width="16" height="11" rx="1.5"/><path d="M5 8h1M8 8h1M11 8h1M14 8h1M5 11h1M14 11h1M7.5 12.5h5"/>',
     search: '<circle cx="8.5" cy="8.5" r="5.5"/><path d="m13 13 4 4"/>',
     close: '<path d="m4 4 12 12M16 4 4 16"/>',
     pin: '<path d="M7 2.5h6M8 2.5v5L5 11v1h10v-1l-3-3.5v-5M10 12v5.5"/>',

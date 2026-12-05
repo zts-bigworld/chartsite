@@ -118,6 +118,7 @@ _YAHOO_SYM_MAP: dict[str, str] = {
     "CMDTY:XNGUSD": "NG=F",   "CMDTY:XCUUSD": "HG=F",   "CMDTY:WTIUSD": "CL=F",
     "INDEX:SPX":    "^GSPC",  "INDEX:NDX":    "^IXIC",   "INDEX:DJI":    "^DJI",
     "INDEX:RUT":    "^RUT",   "INDEX:VIX":    "^VIX",
+    "INDEX:IXIC":   "^IXIC",
     "BTCUSDT":  "BTC-USD",    "ETHUSDT":  "ETH-USD",     "SOLUSDT":  "SOL-USD",
     "BNBUSDT":  "BNB-USD",    "XRPUSDT":  "XRP-USD",     "ADAUSDT":  "ADA-USD",
     "DOGEUSDT": "DOGE-USD",   "MATICUSDT":"MATIC-USD",   "DOTUSDT":  "DOT-USD",

@@ -25,6 +25,8 @@ DEFAULT_PRESET_GROUPS_STATE = {
 }
 
 SCHEMA = """
+CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;
+
 CREATE TABLE IF NOT EXISTS bars (
     symbol   TEXT    NOT NULL,
     interval TEXT    NOT NULL,
@@ -150,6 +152,13 @@ def init_db() -> None:
         conn.executescript(SCHEMA)
         conn.execute("INSERT OR IGNORE INTO watchlists VALUES (?, ?, ?)",
                      ("default", json.dumps(DEFAULT_WATCHLISTS, ensure_ascii=False), int(time.time())))
+        if conn.execute("SELECT value FROM meta WHERE key=?", ("migration.london_spot_v1",)).fetchone() is None:
+            conn.execute("DELETE FROM bars WHERE symbol IN ('CMDTY:XAUUSD','CMDTY:XAGUSD')")
+            conn.execute("INSERT OR REPLACE INTO bars(symbol,interval,ts,open,high,low,close,volume,amount) "
+                         "SELECT 'CMDTY:XAUUSD',interval,ts,open,high,low,close,volume,amount "
+                         "FROM bars WHERE symbol='CMDTY:XAU_SPOT'")
+            conn.execute("DELETE FROM bars WHERE symbol='CMDTY:XAU_SPOT'")
+            conn.execute("INSERT OR REPLACE INTO meta(key,value) VALUES (?,?)", ("migration.london_spot_v1", "1"))
 
 
 def upsert_bars(symbol: str, interval: str, rows: list[tuple]) -> int:

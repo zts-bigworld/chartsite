@@ -523,8 +523,80 @@ function axisRect() {
     return null;
   }
 
+  const mainDragInstalled = new WeakSet();
+  function attachMainVerticalDrag(targetChart) {
+    const container = targetChart?.getDom?.() || targetChart?.getContainer?.();
+    if (!container || mainDragInstalled.has(targetChart)) return;
+    mainDragInstalled.add(targetChart);
+
+    let drag;
+    container.addEventListener('pointerdown', e => {
+      if (drag || e.pointerType !== 'mouse' || e.button !== 0 || e.shiftKey || e.ctrlKey || e.metaKey || e.altKey) return;
+      if (CS.isDrawingPointerBusy?.() || e.target.closest?.('.tv-fav-bar,.tv-style-bar,.tv-axis-menu,.tv-fav-ctx-menu,#chartHeaderOverlay,button,input,select,a')) return;
+      const rect = targetChart.getDom('candle_pane', 'main')?.getBoundingClientRect();
+      if (!rect?.height || !inRect(e, rect) || findHitYAxisPane(targetChart, e)) return;
+      const axis = targetChart.getDrawPaneById('candle_pane')?.getAxisComponent();
+      const range = axis?.getRange();
+      if (!range || !Number.isFinite(range.from) || !Number.isFinite(range.to) || !Number.isFinite(range.range) || range.range <= 0) return;
+
+      const events = new AbortController();
+      const { signal } = events;
+      const pointerId = e.pointerId;
+      const startY = e.clientY;
+      const initial = { ...range };
+      const direction = axis.isReverse?.() ? -1 : 1;
+      const isLog = axis.getType?.() === 'log';
+      const wasAuto = axis.getAutoCalcTickFlag();
+      let active = false, dy = 0, frame = 0;
+      drag = events;
+
+      const busy = () => !container.isConnected || CS.isDrawingPointerBusy?.() ||
+        targetChart.getChartStore?.()?.getOverlayStore?.()?.getPressedInstanceInfo?.()?.instance;
+      function stop() {
+        cancelAnimationFrame(frame);
+        events.abort();
+        drag = null;
+      }
+      function applyDrag() {
+        frame = 0;
+        if (busy()) { stop(); return; }
+        // KLineCharts pans on the compatibility mousemove. Apply our range after it.
+        let shift = active ? direction * dy / rect.height * initial.range : 0;
+        if (isLog && active) {
+          if (initial.to - initial.from > 24) return;
+          shift = Math.max(-12 - initial.from, Math.min(12 - initial.to, shift));
+        }
+        const from = initial.from + shift, to = initial.to + shift;
+        const realFrom = axis.convertToRealValue(from), realTo = axis.convertToRealValue(to);
+        if (!Number.isFinite(realFrom) || !Number.isFinite(realTo) || realTo <= realFrom) return;
+        axis.setRange({ from, to, range: to - from, realFrom, realTo, realRange: realTo - realFrom });
+        targetChart.adjustPaneViewport(false, true, true, true);
+      }
+      window.addEventListener('pointermove', move => {
+        if (move.pointerId !== pointerId) return;
+        if (busy() || !(move.buttons & 1)) { stop(); return; }
+        dy = move.clientY - startY;
+        if (Math.abs(dy) >= 5) active = true;
+        if ((active || !wasAuto) && !frame) frame = requestAnimationFrame(applyDrag);
+      }, { signal });
+      window.addEventListener('pointerup', up => {
+        if (up.pointerId !== pointerId) return;
+        if (frame) {
+          cancelAnimationFrame(frame);
+          applyDrag();
+        }
+        stop();
+      }, { signal });
+      window.addEventListener('pointercancel', cancel => {
+        if (cancel.pointerId === pointerId) stop();
+      }, { signal });
+      window.addEventListener('blur', stop, { signal });
+    });
+  }
+
   const wheelInstalled = new WeakSet();
   function attachYAxisWheel(targetChart) {
+    attachMainVerticalDrag(targetChart);
     if (!targetChart || wheelInstalled.has(targetChart)) return;
     const container = targetChart.getContainer?.();
     if (!container) return;
@@ -620,7 +692,7 @@ function axisRect() {
     plus.hidden=true; plus.setAttribute('aria-label','价格操作'); plus.setAttribute('aria-haspopup','menu'); document.body.append(plus);
     plus.addEventListener('click',e=>{ e.stopPropagation(); const r=plus.getBoundingClientRect(); if (Number.isFinite(capturedPrice)) openPriceMenu(r.left,r.bottom,capturedPrice,plus); });
     const stage = document.getElementById('chartStage') || document.getElementById('chart');
-    stage?.addEventListener('contextmenu',e=>{ if (!hitAxis(e)) return; e.preventDefault(); e.stopPropagation(); openMenu(e.clientX,e.clientY); },true);
+    stage?.addEventListener('contextmenu',e=>{ if (e.target.closest('.tv-fav-bar') || !hitAxis(e)) return; e.preventDefault(); e.stopPropagation(); openMenu(e.clientX,e.clientY); },true);
     document.addEventListener('pointermove', e => {
       if (menu || submenu) { clearPlusHide(); return; }
       const r = axisRect();

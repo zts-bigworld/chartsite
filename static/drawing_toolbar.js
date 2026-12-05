@@ -64,6 +64,8 @@
   };
 
   let sidebarEl, favBarEl, styleBarEl, flyoutEl, chartStageEl, drawingHintEl;
+  let favCtxMenuEl, favCtxTrigger, favCtxEvents;
+  CS.isDrawingPointerBusy = () => Boolean(ui.activeTool || ui.zoomMode || ui.brushCaptureEl || ui.inProgressId || ui.cursorTool === 'eraser');
   let _sbPos = null; // dragged position {x,y} for style bar
   let _sbPop = null; // current open popover/menu element
   CS._drawingToolbarActive = true;
@@ -1168,6 +1170,10 @@
     sidebarEl.append(makeBtn('star', ui.favShow ? '隐藏浮动收藏工具栏' : '显示浮动收藏工具栏', {
       active: ui.favShow,
       onClick: () => {
+        if (!ui.favTools.length) {
+          CS.setStatus?.('收藏绘图栏暂无工具，请在左侧绘图菜单中点亮星标添加');
+          return;
+        }
         ui.favShow = !ui.favShow;
         saveStored(FAV_SHOW_KEY, ui.favShow);
         renderLeftSidebar();
@@ -1227,8 +1233,60 @@
     document.getElementById('favDrawerToggle')?.focus({ preventScroll: true });
   }
 
+  function closeFavContextMenu() {
+    if (!favCtxMenuEl) return;
+    favCtxEvents.abort();
+    favCtxMenuEl.remove();
+    favCtxMenuEl = null;
+    if (favCtxTrigger?.isConnected) favCtxTrigger.focus({ preventScroll: true });
+    favCtxTrigger = null;
+  }
+
+  function openFavContextMenu(toolKey, x, y, triggerBtn) {
+    closeFavContextMenu();
+    _closeSbPop();
+    closeFlyout();
+    const meta = D.TOOLS_META[toolKey];
+    const menu = favCtxMenuEl = document.createElement('div');
+    favCtxTrigger = triggerBtn;
+    favCtxEvents = new AbortController();
+    const { signal } = favCtxEvents;
+    menu.className = 'tv-fav-ctx-menu';
+    menu.setAttribute('role', 'menu');
+    menu.setAttribute('aria-label', '收藏绘图键操作');
+    const item = document.createElement('button');
+    item.type = 'button';
+    item.className = 'tv-fav-ctx-item danger';
+    item.setAttribute('role', 'menuitem');
+    item.innerHTML = D.iconSvg('trash', 16);
+    item.append(`从收藏栏移除「${meta.label}」`);
+    item.onclick = () => {
+      closeFavContextMenu();
+      if (ui.activeTool === toolKey) cancelTool();
+      toggleFavorite(toolKey);
+      CS.setStatus?.(`已从收藏栏移除「${meta.label}」，可在左侧绘图菜单点亮星标重新添加`);
+    };
+    menu.append(item);
+    document.body.append(menu);
+    menu.style.left = `${Math.max(8, Math.min(x, document.documentElement.clientWidth - menu.offsetWidth - 8))}px`;
+    menu.style.top = `${Math.max(8, Math.min(y, document.documentElement.clientHeight - menu.offsetHeight - 8))}px`;
+    item.focus({ preventScroll: true });
+    window.addEventListener('keydown', ev => {
+      if (ev.key !== 'Escape') return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      closeFavContextMenu();
+    }, { capture: true, signal });
+    document.addEventListener('pointerdown', ev => {
+      if (!menu.contains(ev.target)) closeFavContextMenu();
+    }, { capture: true, signal });
+    window.addEventListener('scroll', closeFavContextMenu, { capture: true, signal });
+    window.addEventListener('resize', closeFavContextMenu, { signal });
+  }
+
   function renderFloatingFavBar() {
     if (!favBarEl) return;
+    closeFavContextMenu();
     favBarEl.hidden = !ui.favShow || ui.favTools.length === 0;
     favBarEl.classList.toggle('collapsed', ui.favCollapsed);
     if (favBarEl.hidden) return;
@@ -1292,11 +1350,16 @@
         const btn = document.createElement('button');
         btn.type = 'button';
         btn.className = 'tv-fav-btn' + (ui.activeTool === toolKey ? ' on' : '');
-        btn.title = meta.label;
+        btn.title = `${meta.label}（右键可从收藏栏移除）`;
         btn.setAttribute('aria-label', meta.label);
         btn.dataset.tool = toolKey;
         btn.innerHTML = D.iconSvg(toolKey, 23);
         btn.onclick = () => armTool(toolKey);
+        btn.addEventListener('contextmenu', ev => {
+          ev.preventDefault();
+          ev.stopPropagation();
+          openFavContextMenu(toolKey, ev.clientX, ev.clientY, btn);
+        });
         tools.append(btn);
       }
       favBarEl.append(tools);

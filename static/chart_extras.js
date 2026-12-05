@@ -376,7 +376,7 @@
         CS.openAlertWithPrice(_ctxPrice);
       }
     }));
-    ctxMenu.appendChild(row('\u6dfb\u52a0\u6307\u6807', '/', function() {
+    ctxMenu.appendChild(row('\u6dfb\u52a0\u6307\u6807', '', function() {
       var t = $('indicatorsTrigger'); if (t) t.click();
     }));
     ctxMenu.appendChild(row('\u5bf9\u8c61\u6811\u7ba1\u7406', 'Alt+O', toggleObjectTree));
@@ -824,72 +824,80 @@
   // 6. KEYBOARD SHORTCUTS MODAL
   // ══════════════════════════════════════════════════════════════════
 
-  var scBackdrop = null;
+  var scBackdrop = null, releaseShortcutsFocus;
 
   function hideShortcutsModal() {
-    if (scBackdrop) { scBackdrop.remove(); scBackdrop = null; }
+    if (scBackdrop) {
+      scBackdrop.remove();
+      scBackdrop = null;
+      releaseShortcutsFocus?.();
+      releaseShortcutsFocus = null;
+    }
   }
 
   var SHORTCUTS = [
     {
-      title: '\u753b\u7ebf\u5de5\u5177',
+      title: '搜索与全局',
       rows: [
-        ['\u8d8b\u52bf\u7ebf', 'Alt+T'],
-        ['\u6c34\u5e73\u7ebf', 'Alt+H'],
-        ['\u6c34\u5e73\u5c04\u7ebf', 'Alt+J'],
-        ['\u5782\u76f4\u7ebf', 'Alt+V'],
-        ['\u65af\u6ce2\u90a3\u5947\u56de\u6491', 'Alt+F'],
-        ['\u77e9\u5f62', 'Alt+Shift+R'],
-        ['\u6d4b\u91cf\u5de5\u5177 (Ruler)', 'Shift+\u62d6\u62fd'],
-        ['\u64a4\u9500\u753b\u7ebf', 'Ctrl+Z'],
-        ['\u91cd\u505a\u753b\u7ebf', 'Ctrl+Y']
+        ['打开品种搜索 / 公式输入', '/'],
+        ['打开全局命令面板', 'Ctrl+K'],
+        ['打开键盘快捷键列表', '?'],
+        ['关闭弹窗 / 退出工具 / 退出专注模式', 'Esc'],
       ]
     },
     {
-      title: '\u56fe\u8868\u5bfc\u822a',
+      title: '画线工具',
       rows: [
-        ['\u5411\u5de6\u6eda\u52a8', '\u2190 \u65b9\u5411\u952e'],
-        ['\u5411\u53f3\u6eda\u52a8', '\u2192 \u65b9\u5411\u952e'],
-        ['\u653e\u5927', '+ \u6216 \u6eda\u8f6e\u2191'],
-        ['\u7f29\u5c0f', '- \u6216 \u6eda\u8f6e\u2193'],
-        ['\u8df3\u8f6c\u5230\u65e5\u671f', 'Alt+G'],
-        ['\u91cd\u7f6e\u56fe\u8868\u89c6\u56fe', 'Alt+R'],
-        ['\u56de\u653e\u4e0b\u4e00\u6b65', 'Shift+\u2192 (\u56de\u653e\u4e2d)']
+        ['趋势线', 'Alt+T'],
+        ['水平线', 'Alt+H'],
+        ['水平射线', 'Alt+J'],
+        ['垂直线', 'Alt+V'],
+        ['十字线', 'Alt+C'],
+        ['斐波那契回撤', 'Alt+F'],
+        ['矩形', 'Alt+Shift+R'],
+        ['完成多点折线 / 路径绘制', 'Enter / 右键'],
+        ['删除选中画线', 'Delete / Backspace'],
+        ['撤销 / 重做画线', 'Ctrl+Z / Ctrl+Y 或 Ctrl+Shift+Z'],
+        ['从浮动收藏栏移除绘图键', '右键绘图键'],
       ]
     },
     {
-      title: '\u4ef7\u683c\u5750\u6807',
+      title: '图表导航与价格坐标',
       rows: [
-        ['\u5bf9\u6570\u5750\u6807 \u5207\u6362', 'Alt+L'],
-        ['\u767e\u5206\u6bd4\u5750\u6807 \u5207\u6362', 'Alt+P'],
-        ['\u53cd\u8f6c\u5750\u6807\u8f74', 'Alt+I'],
-        ['\u91cd\u7f6e\u4ef7\u683c\u8f74', 'Alt+R']
+        ['主图上下 / 左右自由拖动', '左键按住拖动'],
+        ['向左 / 向右滚动 K 线', '← / →'],
+        ['放大 / 缩小时间轴', '+ / - 或 滚轮'],
+        ['缩放 / 微调 / 重置价格轴', 'Y轴滚轮 / Shift+滚轮 / 双击'],
+        ['跳转到指定日期', 'Alt+G'],
+        ['重置图表视图与价格坐标', 'Alt+R'],
+        ['对数 / 百分比 / 翻转坐标', 'Alt+L / Alt+P / Alt+I'],
+        ['回放单步前进（回放中）', 'Shift+→'],
       ]
     },
     {
-      title: '\u7f16\u8f91\u4e0e\u62bd\u5c49',
+      title: '面板与观察清单',
       rows: [
-        ['\u6dfb\u52a0\u6307\u6807', '/'],
-        ['\u5bf9\u8c61\u6811\u7ba1\u7406', 'Alt+O'],
-        ['\u6253\u5f00\u952e\u76d8\u5feb\u6377\u952e', '?'],
-        ['\u5173\u95ed\u5f39\u7a97', 'Esc'],
-        ['\u5220\u9664\u9009\u4e2d\u753b\u7ebf', 'Delete / Backspace'],
-        ['\u5ffd\u7565\u6240\u6709\u753b\u7ebf', 'Alt+A'],
-        ['\u62cd\u7167/\u5feb\u7167', '\u9876\u680f\u76f8\u673a\u56fe\u6807']
+        ['切换清单 / 选股器上下品种', '↑ / ↓'],
+        ['开关对象树', 'Alt+O'],
+        ['开关新闻抽屉', 'Alt+N'],
+        ['开关选股器抽屉', 'Alt+S'],
+        ['开关量化与分析中心', 'Alt+Q'],
+        ['切换专注看盘模式 (Zen)', 'Alt+Z'],
+        ['重命名常见清单分类 / 分组', 'F2 / 双击'],
       ]
-    }
+    },
   ];
 
   function showShortcutsModal() {
     hideShortcutsModal();
     scBackdrop = document.createElement('div');
     scBackdrop.id = 'ce-shortcuts-backdrop';
-    scBackdrop.setAttribute('role', 'dialog');
-    scBackdrop.setAttribute('aria-modal', 'true');
-    scBackdrop.setAttribute('aria-label', '\u952e\u76d8\u5feb\u6377\u952e');
 
     var modal = document.createElement('div');
     modal.id = 'ce-shortcuts-modal';
+    modal.setAttribute('role', 'dialog');
+    modal.setAttribute('aria-modal', 'true');
+    modal.setAttribute('aria-label', '键盘快捷键');
 
     var head = document.createElement('div');
     head.className = 'ce-sc-title';
@@ -913,9 +921,13 @@
         var desc = pair[0], kbd = pair[1];
         var rowEl = document.createElement('div');
         rowEl.className = 'ce-sc-row';
-        var kbdParts = kbd.split('+').map(function(k) {
-          return '<kbd>' + esc(k.trim()) + '</kbd>';
-        }).join('<span style="margin:0 1px">+</span>');
+        var kbdParts = kbd.split(/( \/ | 或 )/).map(function(part) {
+          if (part === ' / ' || part === ' 或 ') return '<span>' + esc(part.trim()) + '</span>';
+          var keys = part === '+' ? [part] : part.split('+');
+          return '<span class="ce-sc-chord">' + keys.map(function(key) {
+            return '<kbd>' + esc(key) + '</kbd>';
+          }).join('<span>+</span>') + '</span>';
+        }).join('');
         rowEl.innerHTML =
           '<span class="ce-sc-desc">' + esc(desc) + '</span>' +
           '<span class="ce-sc-key">' + kbdParts + '</span>';
@@ -929,13 +941,7 @@
     document.body.appendChild(scBackdrop);
 
     scBackdrop.onclick = function(e) { if (e.target === scBackdrop) hideShortcutsModal(); };
-    scBackdrop.addEventListener('keydown', function(e) {
-      if (e.key === 'Escape') { e.preventDefault(); hideShortcutsModal(); }
-    });
-    setTimeout(function() {
-      var btn = modal.querySelector('.ce-sc-close');
-      if (btn) btn.focus();
-    }, 50);
+    releaseShortcutsFocus = CS.focusModal(scBackdrop, hideShortcutsModal);
   }
 
   // ══════════════════════════════════════════════════════════════════
@@ -972,13 +978,26 @@
       showShortcutsModal();
       return;
     }
-    // /: open indicator manager
+    // /: open symbol search
     if (!e.altKey && !e.shiftKey && !e.ctrlKey && !e.metaKey && e.key === '/') {
       if (blockShortcut()) return;
       e.preventDefault();
-      var t = $('indicatorsTrigger');
-      if (t) t.click();
+      e.stopPropagation();
+      if (typeof CS.openSymbolSearch === 'function') CS.openSymbolSearch({ mode: 'choose' });
+      else $('symbolTrigger')?.click();
       return;
+    }
+    if (e.altKey || e.ctrlKey || e.metaKey || blockShortcut() ||
+        !target?.closest?.('#chart') || target.closest('button,a')) return;
+    var chart = CS.getChart();
+    if (!chart) return;
+    if (!e.shiftKey && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
+      e.preventDefault();
+      chart.scrollByDistance((e.key === 'ArrowLeft' ? -3 : 3) * chart.getBarSpace());
+    } else if (e.key === '+' || e.key === '-') {
+      e.preventDefault();
+      e.stopPropagation();
+      chart.zoomAtCoordinate(e.key === '+' ? 1.05 : 0.95);
     }
   }, true);
 
@@ -995,6 +1014,9 @@
 
     // Build object tree drawer (pre-build so it's ready)
     buildObjectTreeDrawer();
+
+    var scTrigger = $('shortcutsTrigger');
+    if (scTrigger) scTrigger.onclick = showShortcutsModal;
 
     // Snapshot trigger
     var snapTrigger = $('snapshotTrigger');

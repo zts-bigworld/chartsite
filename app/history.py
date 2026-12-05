@@ -18,6 +18,7 @@ from .providers import (
     fetch_eodhd,
     fetch_fred,
     fetch_sina_futures,
+    fetch_sina_global_spot,
     fetch_twelvedata,
     fetch_yahoo,
 )
@@ -171,7 +172,15 @@ def download(item, interval, watermark):
     if market == "fx":
         return _download_fx(code, interval, watermark)
     if source == "Twelve Data":
-        return fetch_twelvedata(code, interval, start_ts=watermark)
+        try:
+            return fetch_twelvedata(code, interval, start_ts=watermark)
+        except Exception as exc:
+            if code != "XAU/USD":
+                raise
+            log.warning("Twelve Data spot gold history: %s; falling back to Sina", exc)
+            return fetch_sina_global_spot("XAU", interval)
+    if source == "Sina Spot":
+        return fetch_sina_global_spot(code, interval)
     if source == "EODHD":
         start_d = (
             (dt.datetime.fromtimestamp(watermark, dt.timezone.utc).date() - dt.timedelta(days=5)).isoformat()
@@ -344,6 +353,7 @@ def _load_base_bars(item, base_interval, base_limit):
             else 3600 if source == "FRED"
             else 1800 if source == "BaoStock"
             else REFRESH_SECONDS["fx"] if market == "fx" and base_interval in FX_INTRADAY_STEPS
+            else 180 if source == "Sina Spot"
             else 300 if source == "Twelve Data"
             else REFRESH_SECONDS.get(market, 3600)
         )

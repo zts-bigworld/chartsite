@@ -6,6 +6,8 @@
   const CUSTOM_INTERVALS_KEY = 'chartsite.customIntervals.v1';
   const IV_PINNED_KEY = 'chartsite.intervalPopoverPinned.v1';
   const IV_POS_KEY = 'chartsite.intervalPopoverPos.v1';
+  const SYMBOL_ALIASES = { 'CMDTY:XAU_SPOT': 'CMDTY:XAUUSD', 'CMDTY:XAG_SPOT': 'CMDTY:XAGUSD' };
+  const resolveSymbolAlias = symbol => SYMBOL_ALIASES[symbol] || symbol;
   let intervalPopoverPinned = readStored(IV_PINNED_KEY, false) === true;
   let intervalPopoverPos = readStored(IV_POS_KEY, null);
 
@@ -527,19 +529,51 @@
     return match ? Number(match[1]) * ({ m: 60000, h: 3600000, d: 86400000, w: 604800000, M: 2592000000, y: 31536000000 })[match[2]] : 0;
   }
 
-  function mapOverlayPointsForBars(points, bars, sourceInterval) {
+  function estimateLegacyIndexTimestamp(dataIndex, bars, sourceInterval, overlayId, step, calendarStep, forceAnchor = false) {
+    const first = bars[0].timestamp, last = bars.at(-1).timestamp;
+    const sourceStep = intervalApproxMs(sourceInterval) || step;
+    const legacyLimit = /[mh]$/.test(sourceInterval || '') ? 2000 : 10000;
+    const isShortenedLegacy = bars.length < legacyLimit - 50 && dataIndex >= legacyLimit - 50;
+    if (forceAnchor || isShortenedLegacy) {
+      const createdMs = Number(/^overlay_(\d{13})_/.exec(overlayId || '')?.[1]);
+      const anchorTs = Number.isFinite(createdMs) && createdMs >= first - calendarStep * 5 && createdMs <= last + step * 10
+        ? createdMs
+        : last;
+      const deltaBars = dataIndex - (legacyLimit - 1);
+      return anchorTs + deltaBars * sourceStep;
+    }
+    const index = Math.round(dataIndex);
+    return index >= bars.length
+      ? last + (index - (bars.length - 1)) * step
+      : index < 0 ? first + index * step : bars[index].timestamp;
+  }
+
+  function mapOverlayPointsForBars(points, bars, sourceInterval, currentInterval = state.interval, overlayId = '') {
     if (!bars?.length) return (points || []).map(p => ({ ...p }));
     const step = computeBarStepMs(bars);
     const first = bars[0].timestamp, last = bars.at(-1).timestamp;
     const sourceStep = intervalApproxMs(sourceInterval);
+    const currentStep = intervalApproxMs(currentInterval) || step;
+    const isCoarserTarget = sourceStep > 0 && sourceStep < step * 0.9;
+    const isFinerTarget = sourceStep > step * 1.1;
     const calendarStep = bars.length >= 20 ? Math.max(step, (last - first) / (bars.length - 1)) : step;
     return (points || []).map(p => {
-      const { timestamp, value } = p || {};
+      let { timestamp, value } = p || {};
+      if (!Number.isFinite(timestamp) && Number.isFinite(p?.dataIndex)) {
+        const intervalDiffers = Boolean(sourceInterval && currentInterval && sourceInterval !== currentInterval)
+          || (sourceStep > 0 && Math.abs(sourceStep - currentStep) / Math.max(sourceStep, currentStep) > 0.15);
+        const legacyLimit = /[mh]$/.test(sourceInterval || '') ? 2000 : 10000;
+        const isShortenedLegacy = bars.length < legacyLimit - 50 && p.dataIndex >= legacyLimit - 50;
+        if (!intervalDiffers && !isShortenedLegacy) return { ...p };
+        timestamp = estimateLegacyIndexTimestamp(p.dataIndex, bars, sourceInterval, overlayId, step, calendarStep, intervalDiffers);
+      }
       if (!Number.isFinite(timestamp)) return { ...p };
-      if (timestamp < first - step / 2 || timestamp > last + step / 2) {
+      const futureBoundary = isCoarserTarget ? last + step : last + step / 2;
+      if (timestamp < first - step / 2 || timestamp >= futureBoundary) {
         const dt = timestamp < first ? timestamp - first : timestamp - last;
         const effectiveStep = Math.abs(dt) <= step * 4 ? step : calendarStep;
-        const offset = Math.round(dt / effectiveStep);
+        const offset = timestamp >= futureBoundary && isCoarserTarget
+          ? Math.max(1, Math.floor(dt / effectiveStep)) : Math.round(dt / effectiveStep);
         return { dataIndex: Math.max(-50000, Math.min(bars.length + 50000, (timestamp < first ? 0 : bars.length - 1) + offset)), value };
       }
       let lo = 0, hi = bars.length - 1;
@@ -548,7 +582,10 @@
         if (bars[mid].timestamp <= timestamp) lo = mid;
         else hi = mid - 1;
       }
-      if (sourceStep > step * 1.1) {
+      if (isCoarserTarget && bars[lo].timestamp <= timestamp && timestamp < bars[lo].timestamp + step) {
+        return { timestamp: bars[lo].timestamp, value };
+      }
+      if (isFinerTarget) {
         // Prefer the first available target candle in the source candle's window.
         const candidate = bars[lo].timestamp >= timestamp ? lo : lo + 1;
         if (bars[candidate]?.timestamp < timestamp + sourceStep) return { timestamp: bars[candidate].timestamp, value };
@@ -644,10 +681,32 @@
 
   function restoreOverlays(chart, barsRef = displayBars()) {
     mappedPointSnapshots.clear();
+    const symSnap = state.symbol, ivSnap = state.interval;
+    let healed = false;
     for (const ov of state.overlays) {
       try {
+        if (barsRef.length > 0 && (!ov.extendData?.sourceInterval || ov.extendData.sourceInterval === state.interval)
+            && ov.points?.some(p => Number.isFinite(p?.dataIndex) && !Number.isFinite(p?.timestamp))) {
+          const step = computeBarStepMs(barsRef);
+          const first = barsRef[0].timestamp, last = barsRef.at(-1).timestamp;
+          const calendarStep = barsRef.length >= 20 ? Math.max(step, (last - first) / (barsRef.length - 1)) : step;
+          const srcIv = ov.extendData?.sourceInterval || state.interval;
+          let validHeal = true;
+          const nextPoints = ov.points.map(p => {
+            if (Number.isFinite(p?.timestamp) || !Number.isFinite(p?.dataIndex)) return p;
+            const ts = estimateLegacyIndexTimestamp(p.dataIndex, barsRef, srcIv, ov.id, step, calendarStep, false);
+            if (!Number.isFinite(ts) || ts < first - step * 30 || ts > last + step * 30) {
+              validHeal = false;
+            }
+            return { timestamp: ts, value: p.value };
+          });
+          if (validHeal) {
+            ov.points = nextPoints;
+            healed = true;
+          }
+        }
         const origPoints = JSON.parse(JSON.stringify(ov.points || []));
-        const mappedPoints = mapOverlayPointsForBars(origPoints, barsRef, ov.extendData?.sourceInterval);
+        const mappedPoints = mapOverlayPointsForBars(origPoints, barsRef, ov.extendData?.sourceInterval, state.interval, ov.id);
         const spec = {
           id: ov.id,
           groupId: 'tv_drawings',
@@ -686,6 +745,9 @@
         console.warn('restore overlay failed', ov.name, e);
       }
     }
+    if (healed) setTimeout(() => {
+      if (state.ready && state.symbol === symSnap && state.interval === ivSnap) scheduleSave();
+    }, 0);
   }
 
   /* ---------------- custom timeframe popover ---------------- */
@@ -976,7 +1038,7 @@
   }
 
   async function ensureSymbols(symbolsList) {
-    const missing = [...new Set((symbolsList || []).filter(Boolean))]
+    const missing = [...new Set((symbolsList || []).filter(Boolean).map(resolveSymbolAlias))]
       .filter((sym) => !state.symbols.some((x) => x.symbol === sym));
     if (!missing.length) return [];
     const added = [];
@@ -1038,7 +1100,7 @@
     const seedExtra = readBootstrapSeedSymbols(q.get('symbol'));
     const bootUrl = '/api/bootstrap' + (seedExtra.length ? '?symbols=' + encodeURIComponent(seedExtra.join(',')) : '');
     const catalog = await api(bootUrl);
-    state.watchlist = new Set(catalog.watchlist || []);
+    state.watchlist = new Set((catalog.watchlist || []).map(resolveSymbolAlias));
     const counts = { ...(catalog.counts || {}) };
     state.symbols = (catalog.items || []).map((s) => {
       if (!catalog.counts) counts[s.market] = (counts[s.market] || 0) + 1;
@@ -1048,7 +1110,7 @@
     state.marketCounts = counts;
     state.totalCatalogCount = Number(catalog.total) || state.symbols.length;
 
-    const wanted = state.symbols.find((s) => s.symbol === q.get('symbol'))
+    const wanted = state.symbols.find((s) => s.symbol === resolveSymbolAlias(q.get('symbol')))
       || state.symbols.find((s) => s.symbol === 'CMDTY:XAUUSD')
       || state.symbols.find((s) => s.symbol === catalog.watchlist?.[0]) || state.symbols[0];
     state.symbol = wanted.symbol;
@@ -1113,6 +1175,7 @@
 
   let symbolChoiceRequest = 0, intervalChoiceRequest = 0;
   async function chooseSymbol(symbol) {
+    symbol = resolveSymbolAlias(symbol);
     if (!symbol || symbol === state.symbol) return;
     const choice = ++symbolChoiceRequest;
     if (!state.symbols.some((s) => s.symbol === symbol)) {
@@ -1307,6 +1370,33 @@
     } finally {
       if (request === state.request) $('chartStage').classList.remove('is-loading');
     }
+  }
+
+  const mobileMedia = window.matchMedia ? window.matchMedia('(max-width: 760px)') : null;
+  function isMobileViewport() {
+    return Boolean(mobileMedia ? mobileMedia.matches : window.innerWidth <= 760);
+  }
+  function setMobileDrawOpen(open) {
+    const next = Boolean(open) && isMobileViewport();
+    document.body.classList.toggle('mobile-draw-open', next);
+    $('mobileDrawToggle')?.setAttribute('aria-expanded', String(next));
+    if (next) setWatchlistCollapsed(true, { persist: false });
+    requestAnimationFrame(() => state.chart?.resize());
+  }
+  function setWatchlistCollapsed(collapsed, opts = {}) {
+    const off = Boolean(collapsed);
+    document.body.classList.toggle('watchlist-collapsed', off);
+    $('watchlistToggle')?.setAttribute('aria-expanded', String(!off));
+    const backdrop = $('mobileDrawerBackdrop');
+    if (backdrop) backdrop.hidden = !isMobileViewport() || off;
+    if (!off && isMobileViewport()) {
+      document.body.classList.remove('mobile-draw-open');
+      $('mobileDrawToggle')?.setAttribute('aria-expanded', 'false');
+    }
+    if (opts.persist !== false && !isMobileViewport()) {
+      storeSetting('chartsite.watchlistCollapsed.v1', off);
+    }
+    requestAnimationFrame(() => state.chart?.resize());
   }
 
   function setStatus(text, isErr) {
@@ -1579,12 +1669,22 @@
       if (state.ready && !$('chart').matches(':hover')) updateChartHeader();
     });
     $('chart').addEventListener('mouseleave', () => updateChartHeader());
-    const collapsed = readStored('chartsite.watchlistCollapsed.v1',false);
-    document.body.classList.toggle('watchlist-collapsed',collapsed); $('watchlistToggle').setAttribute('aria-expanded', String(!collapsed));
-    $('watchlistToggle').onclick = () => {
-      const off = document.body.classList.toggle('watchlist-collapsed');
-      storeSetting('chartsite.watchlistCollapsed.v1',off); $('watchlistToggle').setAttribute('aria-expanded',String(!off));
-    };
+    const initialCollapsed = isMobileViewport() ? true : readStored('chartsite.watchlistCollapsed.v1',false);
+    setWatchlistCollapsed(initialCollapsed, { persist: false });
+    setMobileDrawOpen(false);
+    $('watchlistToggle').onclick = () => setWatchlistCollapsed(!document.body.classList.contains('watchlist-collapsed'));
+    if ($('mobileDrawToggle')) $('mobileDrawToggle').onclick = () => setMobileDrawOpen(!document.body.classList.contains('mobile-draw-open'));
+    if ($('mobileDrawerBackdrop')) $('mobileDrawerBackdrop').onclick = () => setWatchlistCollapsed(true, { persist: false });
+    mobileMedia?.addEventListener?.('change', (ev) => {
+      setMobileDrawOpen(false);
+      setWatchlistCollapsed(ev.matches ? true : readStored('chartsite.watchlistCollapsed.v1',false), { persist: false });
+    });
+    document.addEventListener('keydown', (ev) => {
+      if (ev.key !== 'Escape' || ev.defaultPrevented || !isMobileViewport()) return;
+      if (document.querySelector('dialog[open]') || !$('symbolSearchBackdrop')?.hidden || !$('intervalPopover')?.hidden) return;
+      if (!document.body.classList.contains('watchlist-collapsed')) setWatchlistCollapsed(true, { persist: false });
+      else if (document.body.classList.contains('mobile-draw-open')) setMobileDrawOpen(false);
+    });
     new ResizeObserver(() => state.chart?.resize()).observe($('chartStage'));
     // Legend collapse (C1)
     applyLegendCollapse();
@@ -1829,6 +1929,7 @@
     getSelectedOverlayId: () => state.selectedOverlay,
     getCurrentSymbol: currentSymbol,
     getActiveSymbol: () => state.symbol,
+    resolveSymbolAlias,
     getPriceDecimals: () => priceDecimalsFor(currentSymbol()),
     getDisplayBars: displayBars,
     getDrawingMtfSync, setDrawingMtfSync, mapOverlayPointsForBars,
@@ -1897,6 +1998,7 @@
       scheduleSave();
       emitEvent('overlayChanged', {});
     },
+    isMobileViewport, setWatchlistCollapsed, setMobileDrawOpen,
     chooseSymbol, registerSymbol, registerSymbolsBatch, ensureSymbols,
     focusModal, updateBottomStamp, updateChartLayout: () => { if (state.chart) updateWatermark(state.chart); },
     getMarketLabel: m => MARKETS[m] || m,

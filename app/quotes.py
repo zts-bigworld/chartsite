@@ -12,7 +12,7 @@ from urllib.parse import quote
 import requests
 
 from . import db
-from .providers import CN_TZ, SINA_HEADERS, YAHOO_HEADERS, YAHOO_HOSTS, fetch_twelvedata_quote
+from .providers import CN_TZ, SINA_HEADERS, YAHOO_HEADERS, YAHOO_HOSTS, fetch_twelvedata_quote, fetch_sina_global_spot_quotes
 from .universe import SPOT, FUTURES, YAHOO_MARKETS, resolve_instrument
 
 _LOCK = threading.Lock()
@@ -226,6 +226,17 @@ def binance(items, market):
     return out
 
 
+def sina_global_spot(items):
+    if not items:
+        return {}
+    try:
+        values = fetch_sina_global_spot_quotes(list(dict.fromkeys(item["code"] for item in items)))
+    except Exception:
+        values = {}
+    return {item["symbol"]: (snapshot(item["symbol"], **values[item["code"]], source="Sina Spot")
+                            if item["code"] in values else stored(item)) for item in items}
+
+
 def twelvedata(item):
     try:
         q = fetch_twelvedata_quote(item["code"])
@@ -246,6 +257,8 @@ def twelvedata(item):
             source="Twelve Data",
         )
     except Exception:
+        if item["code"] == "XAU/USD":
+            return sina_global_spot([{**item, "code": "XAU"}])[item["symbol"]]
         return stored(item)
 
 
@@ -278,7 +291,7 @@ def _get_regular_quotes(symbols):
             source = item.get("source") or ""
             ttl = (
                 15 if market in {"crypto", "crypto_perp", "cn_futures"}
-                else 20 if market == "cn"
+                else 20 if market == "cn" or source == "Sina Spot"
                 else 45 if market == "fx"
                 else 60 if source == "Twelve Data"
                 else 300 if source in {"FRED", "EODHD"}
@@ -301,6 +314,9 @@ def _get_regular_quotes(symbols):
         cn_fut_batch = [item for item in pending if item["market"] == "cn_futures"]
         if cn_fut_batch:
             fresh.update(sina_futures(cn_fut_batch))
+        spot_batch = [item for item in pending if item.get("source") == "Sina Spot"]
+        if spot_batch:
+            fresh.update(sina_global_spot(spot_batch))
         td_jobs = [
             (item, _POOL.submit(twelvedata, item))
             for item in pending

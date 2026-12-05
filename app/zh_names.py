@@ -6,7 +6,6 @@ Lookups through ``enrich_item`` never block on the network.
 from __future__ import annotations
 
 import logging
-import os
 import re
 import threading
 import time
@@ -261,22 +260,10 @@ def _paren_has_cjk(item: dict) -> bool:
     return has_cjk(tail)
 
 
-def _em_token() -> str:
-    """eastmoney suggest 接口令牌，由 .env 的 ZH_NAMES_TOKEN 提供。"""
-    try:
-        from .providers import get_secret
-        return get_secret("ZH_NAMES_TOKEN")
-    except Exception:
-        return os.environ.get("ZH_NAMES_TOKEN", "").strip()
-
-
 def _eastmoney_us(code: str) -> str | None:
-    token = _em_token()
-    if not token:
-        return None
     resp = requests.get(
         "https://searchapi.eastmoney.com/api/suggest/get",
-        params={"input": code, "type": 14, "token": token, "count": 5},
+        params={"input": code, "type": 14, "token": "D43BF722C8E33BDC906FB84D85E326E8", "count": 5},
         headers=_HEADERS, timeout=2,
     )
     resp.raise_for_status()
