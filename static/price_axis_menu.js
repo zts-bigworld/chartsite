@@ -252,7 +252,7 @@
     clearPlusHide();
     dismiss(); menuTrigger=trigger||chart.getDom('candle_pane','yAxis');
     menu=makeMenu('价格坐标设置');
-    row(menu,'重置价格坐标',reset,undefined,'Alt+R'); separator(menu);
+    row(menu,'重置价格坐标',reset,undefined,'Alt+0'); separator(menu);
     row(menu,'自动(调整数据适于屏幕)',()=>toggle('auto'),axis().getAutoCalcTickFlag());
     row(menu,'锁定价格对K线比例',()=>toggle('lock'),settings.lock);
     row(menu,'仅缩放价格图表',()=>toggle('priceOnly'),settings.priceOnly);
@@ -717,9 +717,9 @@ function axisRect() {
     document.addEventListener('keydown',e=>{
       if (e.key==='Escape'&&menu) { dismiss(true); return; }
       if (!chart||!e.altKey||e.shiftKey||e.ctrlKey||e.metaKey||e.target.closest('input,textarea,select,[contenteditable="true"],.tv-modal,[role="dialog"]')||[...document.querySelectorAll('[role="dialog"],dialog[open]')].some(el=>el.getClientRects().length)) return;
-      const key=e.key.toLowerCase(); if (!['r','i','p','l'].includes(key)) return;
+      const key=e.key.toLowerCase(); if (!['0','i','p','l'].includes(key)) return;
       e.preventDefault(); dismiss();
-      if (key==='r') reset(); else if (key==='i') toggle('reverse'); else if (key==='p') setMode(settings.mode==='percentage'?'normal':'percentage'); else setMode(settings.mode==='log'?'normal':'log');
+      if (key==='0') reset(); else if (key==='i') toggle('reverse'); else if (key==='p') setMode(settings.mode==='percentage'?'normal':'percentage'); else setMode(settings.mode==='log'?'normal':'log');
     },true);
     window.addEventListener('resize',()=>{ dismiss(); clearPlusHide(); plus.hidden=true; });
     // Register as top action for chartSettingsTrigger

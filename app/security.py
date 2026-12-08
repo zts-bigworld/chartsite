@@ -198,7 +198,7 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
         response.headers.setdefault(
             "Permissions-Policy", "geolocation=(), microphone=(), camera=()"
         )
-        if path.startswith("/api/"):
+        if path.startswith(("/api/", "/research/api/")):
             response.headers.setdefault("Cache-Control", "no-store")
         return response
 

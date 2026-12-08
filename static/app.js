@@ -470,7 +470,7 @@
       chartEl.classList.toggle('cursor-arrow', state.crosshairMode === 'arrow');
     }
     const bars = displayBars();
-    chart.applyNewData(bars);
+    chart.applyNewData(bars.slice());
     // default bar spacing shows only ~170 bars; 3px gives ~370, better for daily review
     try { chart.setBarSpace(Number.isFinite(prevBarSpace) && prevBarSpace >= 2 && prevBarSpace <= 18 ? prevBarSpace : 3); } catch (e) { /* older build */ }
     state.barSpaceSymbol = state.symbol;
@@ -1110,10 +1110,15 @@
     state.marketCounts = counts;
     state.totalCatalogCount = Number(catalog.total) || state.symbols.length;
 
-    const wanted = state.symbols.find((s) => s.symbol === resolveSymbolAlias(q.get('symbol')))
+    const wantedParam = resolveSymbolAlias(q.get('symbol')?.trim());
+    if (wantedParam && !state.symbols.some(s => s.symbol === wantedParam)) {
+      await ensureSymbols([wantedParam]);
+    }
+    const wanted = state.symbols.find((s) => s.symbol === wantedParam)
       || state.symbols.find((s) => s.symbol === 'CMDTY:XAUUSD')
       || state.symbols.find((s) => s.symbol === catalog.watchlist?.[0]) || state.symbols[0];
     state.symbol = wanted.symbol;
+    updateResearchLink(wanted);
 
     const rawIv = q.get('interval') || '1d';
     const parsedIv = parseInterval(rawIv);
@@ -1189,6 +1194,7 @@
     state.bars = [];
     state.symbol = symbol;
     const item = currentSymbol();
+    updateResearchLink(item);
     if (!supportsInterval(item, state.interval)) {
       state.interval = '1d';
     }
@@ -1207,6 +1213,12 @@
 
   function currentSymbol() {
     return state.symbols.find((s) => s.symbol === state.symbol);
+  }
+
+  function updateResearchLink(item) {
+    const link = $('researchLink');
+    link.href = item ? '/research/?stock=' + encodeURIComponent(item.symbol) : '/research/';
+    link.title = item ? `研报台（Alt+R 查看 ${shortCode(item)} 的研报）` : '研报台';
   }
 
   async function setIntervalValue(iv) {
@@ -1322,6 +1334,10 @@
     const request = ++state.request;
     state.ready = false;
     state.customBars = null;
+    liveQuote = null;
+    pendingReconciliation = null;
+    emitEvent('barsLoading', {symbol: sym.symbol, interval});
+    updateKlineFreshness();
     updateChartHeader();
     state.watermarkObserver?.disconnect();
     $('chartStage').classList.add('is-loading');
@@ -1348,6 +1364,7 @@
       initChart();
       state.ready = true;
       updateChartHeader();
+      updateKlineFreshness();
       emitEvent('barsLoaded', {symbol: state.symbol, interval: state.interval, bars: state.bars});
       const last = state.bars.at(-1);
       const unit = sym.unit || '';
@@ -1576,13 +1593,221 @@
   function displayBars() {
     const bars = state.customBars || state.bars;
     if (state.candleStyle !== 'heikin_ashi') return bars;
-    let prevOpen, prevClose;
-    return bars.map((b, i) => {
-      const close = (b.open + b.high + b.low + b.close) / 4;
-      const open = i ? (prevOpen + prevClose) / 2 : (b.open + b.close) / 2;
-      prevOpen = open; prevClose = close;
-      return {...b, open, close, high: Math.max(b.high, open, close), low: Math.min(b.low, open, close)};
+    let previous;
+    return bars.map(bar => (previous = heikinAshiBar(bar, previous)));
+  }
+
+  function heikinAshiBar(bar, previous) {
+    const close = (bar.open + bar.high + bar.low + bar.close) / 4;
+    const open = previous ? (previous.open + previous.close) / 2 : (bar.open + bar.close) / 2;
+    return {...bar, open, close, high: Math.max(bar.high, open, close), low: Math.min(bar.low, open, close)};
+  }
+
+  const DAY_MS = 86400000;
+  const INTERVAL_MS = {m: 60000, h: 3600000, d: DAY_MS, w: 7 * DAY_MS};
+  const continuousMarkets = new Set(['crypto', 'crypto_perp']);
+  const equitySessions = {
+    cn: [[570, 690], [780, 900]], hk: [[570, 720], [780, 960]],
+    us: [[570, 960]], twse: [[540, 810]], tpex: [[540, 810]],
+    jp: [[540, 690], [750, 930]], eu: [[540, 1050]],
+  };
+  const exchangeClocks = new Map();
+  let liveQuote = null;
+  let pendingReconciliation = null;
+
+  function exchangeTime(timestamp, market) {
+    const zone = EXCHANGE_TZ_MAP[market] || 'UTC';
+    if (!exchangeClocks.has(zone)) {
+      exchangeClocks.set(zone, new Intl.DateTimeFormat('en-GB', {
+        timeZone: zone, year: 'numeric', month: 'numeric', day: 'numeric',
+        hour: 'numeric', minute: 'numeric', second: 'numeric', hourCycle: 'h23',
+      }));
+    }
+    const parts = Object.fromEntries(exchangeClocks.get(zone).formatToParts(timestamp).map(p => [p.type, Number(p.value)]));
+    const day = Date.UTC(parts.year, parts.month - 1, parts.day);
+    const minute = parts.hour * 60 + parts.minute;
+    return {day, minute, weekday: new Date(day).getUTCDay(), localMidnight: Math.floor(timestamp / 1000) * 1000 - minute * 60000 - parts.second * 1000};
+  }
+
+  function periodKey(timestamp, market, period) {
+    const {count, unit} = period;
+    if (unit === 'm' || unit === 'h') {
+      const step = count * INTERVAL_MS[unit];
+      // Yahoo's native US hourly candles start at 09:30 exchange time.
+      const anchor = market === 'us' && period.canonical === '1h' ? 30 * 60000 : 0;
+      return Math.floor((timestamp - anchor) / step) * step + anchor;
+    }
+    const {day} = exchangeTime(timestamp, market);
+    const anchor = unit === 'w' ? 4 * DAY_MS : 0; // Monday, 1970-01-05.
+    const step = count * INTERVAL_MS[unit];
+    return Math.floor((day - anchor) / step) * step + anchor;
+  }
+
+  function quoteBar(quote, last, market, period) {
+    const {timestamp, price} = quote;
+    if (timestamp < last.timestamp || !INTERVAL_MS[period.unit]) {
+      return timestamp >= last.timestamp && !last.closed
+        ? {...last, close: price, high: Math.max(last.high, price), low: Math.min(last.low, price)} : null;
+    }
+    const bucket = periodKey(timestamp, market, period);
+    const lastBucket = periodKey(last.timestamp, market, period);
+    if (bucket < lastBucket) return null;
+    if (bucket === lastBucket) {
+      return last.closed ? null : {...last, close: price, high: Math.max(last.high, price), low: Math.min(last.low, price)};
+    }
+    const intraday = period.unit === 'm' || period.unit === 'h';
+    const continuous = continuousMarkets.has(market);
+    const local = exchangeTime(timestamp, market);
+    if (!continuous && (local.weekday === 0 || local.weekday === 6)) return null;
+    const sessions = equitySessions[market];
+    if (sessions && !sessions.some(([start, end]) => local.minute >= start && local.minute < end)) return null;
+    // Unknown session calendars require a provider timestamp before starting a candle.
+    if (!continuous && !sessions && !quote.providerTime) return null;
+    const dayStart = continuous ? bucket : local.localMidnight;
+    return {timestamp: intraday ? bucket : dayStart, open: price, high: price, low: price, close: price, volume: 0, quoteOnly: true};
+  }
+
+  function canUpdateKlines() {
+    return state.ready && !state.customBars && state.chart && state.symbol;
+  }
+
+  function applyLiveQuote(q) {
+    const last = state.bars.at(-1);
+    if (!canUpdateKlines() || !last || q?.stale || !Number.isFinite(q?.price)) return;
+    const rawTs = q.updated || q.updatedAt;
+    const providerTime = Number(rawTs) || Date.parse(rawTs);
+    const timestamp = Number.isFinite(providerTime) && providerTime > 0
+      ? (providerTime < 1e10 ? providerTime * 1000 : providerTime) : Date.now();
+    if (liveQuote && (timestamp < liveQuote.timestamp ||
+        (timestamp === liveQuote.timestamp && q.price === liveQuote.price))) return;
+    const quote = {timestamp, price: q.price, providerTime: Boolean(providerTime)};
+    const bar = quoteBar(quote, last, currentSymbol().market, parseInterval(state.interval));
+    if (bar) {
+      liveQuote = quote;
+      mergeKlines([bar]);
+    }
+  }
+
+  function validLiveBar(bar) {
+    return bar && bar.timestamp > 0 && ['timestamp', 'open', 'high', 'low', 'close'].every(key => Number.isFinite(bar[key]));
+  }
+
+  function acceptKline({symbol, interval, bar}) {
+    if (!canUpdateKlines() || symbol !== state.symbol || interval !== state.interval || !validLiveBar(bar)) return;
+    pendingReconciliation?.streamed.add(bar.timestamp);
+    mergeKlines([bar], true);
+  }
+
+  const barFields = ['open', 'high', 'low', 'close', 'volume', 'turnover', 'closed', 'quoteOnly'];
+  const equalBar = (a, b) => a && barFields.every(key => a[key] === b[key]);
+
+  function updateChartTail(bar) {
+    const chart = state.chart;
+    const displayed = chart.getDataList();
+    const previous = displayed.at(displayed.at(-1)?.timestamp === bar.timestamp ? -2 : -1);
+    chart.updateData(state.candleStyle === 'heikin_ashi' ? heikinAshiBar(bar, previous) : bar);
+  }
+
+  function refreshKlineDisplay() {
+    updateChartHeader();
+    updateKlineFreshness();
+  }
+
+  function mergeKlines(incoming, authoritative = false) {
+    if (!incoming.length) return;
+    const chart = state.chart;
+    const oldBars = state.bars;
+    const tail = oldBars.at(-1)?.timestamp ?? -Infinity;
+    if (incoming.length === 1 && incoming[0].timestamp >= tail &&
+        (!authoritative || !oldBars.at(-1)?.quoteOnly || incoming[0].timestamp === tail)) {
+      const bar = incoming[0];
+      if (bar.timestamp > tail) oldBars.push(bar);
+      else if (!equalBar(oldBars.at(-1), bar)) oldBars[oldBars.length - 1] = bar;
+      else return;
+      updateChartTail(bar);
+      refreshKlineDisplay();
+      return;
+    }
+    const merged = new Map(oldBars.map(bar => [bar.timestamp, bar]));
+    let historicalChange = false;
+    if (authoritative && oldBars.some(bar => bar.quoteOnly)) {
+      const period = parseInterval(state.interval);
+      const market = currentSymbol().market;
+      const buckets = new Set(incoming.map(bar => periodKey(bar.timestamp, market, period)));
+      for (const bar of oldBars) {
+        if (bar.quoteOnly && !incoming.some(row => row.timestamp === bar.timestamp) &&
+            buckets.has(periodKey(bar.timestamp, market, period))) {
+          merged.delete(bar.timestamp);
+          historicalChange = true;
+        }
+      }
+    }
+    const changed = [];
+    for (const bar of incoming) {
+      const old = merged.get(bar.timestamp);
+      if (equalBar(old, bar)) continue;
+      merged.set(bar.timestamp, bar);
+      changed.push(bar);
+      historicalChange ||= bar.timestamp < tail;
+    }
+    if (!historicalChange && !changed.length) return;
+    state.bars = [...merged.values()].sort((a, b) => a.timestamp - b.timestamp);
+    if (historicalChange) {
+      // KLineCharts v9 only replaces or appends the tail with updateData.
+      const range = chart.getVisibleRange();
+      const anchor = oldBars.slice(range.from, range.to).reverse().find(bar => merged.has(bar.timestamp));
+      const pixel = anchor && chart.convertToPixel({timestamp: anchor.timestamp}, {paneId: 'candle_pane'}).x;
+      chart.applyNewData(displayBars().slice());
+      if (Number.isFinite(pixel)) {
+        const nextPixel = chart.convertToPixel({timestamp: anchor.timestamp}, {paneId: 'candle_pane'}).x;
+        if (Number.isFinite(nextPixel)) chart.scrollByDistance(pixel - nextPixel);
+      }
+    } else {
+      for (const bar of changed.sort((a, b) => a.timestamp - b.timestamp)) updateChartTail(bar);
+    }
+    refreshKlineDisplay();
+  }
+
+  async function reconcileKlines() {
+    if (document.hidden || !canUpdateKlines() || !state.bars.length || pendingReconciliation) return;
+    const request = state.request;
+    const sync = {streamed: new Set(), started: Date.now()};
+    pendingReconciliation = sync;
+    const official = state.bars.filter(bar => !bar.quoteOnly);
+    const since = (official.at(-2) || official.at(-1) || state.bars.at(-1)).timestamp;
+    const params = new URLSearchParams({symbol: state.symbol, interval: state.interval,
+      limit: /[mh]$/.test(state.interval) ? 2000 : 10000, since});
+    try {
+      const data = await api('/api/klines?' + params);
+      if (state.request !== request || !canUpdateKlines() || data.stale) return;
+      const bars = (data.bars || []).filter(bar => validLiveBar(bar) && !sync.streamed.has(bar.timestamp));
+      const last = bars.at(-1);
+      if (last && liveQuote?.timestamp >= sync.started && last.timestamp >= state.bars.at(-1).timestamp) {
+        const updated = quoteBar(liveQuote, last, currentSymbol().market, parseInterval(state.interval));
+        if (updated?.timestamp === last.timestamp) bars[bars.length - 1] = updated;
+      }
+      mergeKlines(bars, true);
+    } catch (_) {
+      // Keep live data when a reconciliation request fails.
+    } finally {
+      if (pendingReconciliation === sync) pendingReconciliation = null;
+    }
+  }
+
+  function updateKlineFreshness() {
+    const badge = $('klineFreshness');
+    const last = canUpdateKlines() && state.bars.at(-1);
+    badge.hidden = !last;
+    if (!last) return;
+    const age = Math.max(0, Math.floor((Date.now() - last.timestamp) / 1000));
+    const lag = age < 60 ? age + 's' : age < 3600 ? Math.floor(age / 60) + 'm' : Math.floor(age / 3600) + 'h';
+    const period = parseInterval(state.interval);
+    const step = period.count * (INTERVAL_MS[period.unit] || (period.unit === 'M' ? 31 : 366) * DAY_MS);
+    const time = new Date(last.timestamp).toLocaleTimeString('zh-CN', {
+      timeZone: getResolvedTimezone(), hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
     });
+    badge.textContent = `最后一根 K 线 ${time} · 滞后 ${lag}`;
+    badge.dataset.stale = String(age > step / 1000 + 60);
   }
   function shortCode(item) {
     const sym = item?.symbol || '';
@@ -1602,14 +1827,10 @@
     $('chartBadge').textContent = code.slice(0, 2);
     $('chartTitle').textContent = code + ' · ' + formatIntervalLabel(state.interval) + ' · ' + item.source;
     if (!bar) updateBottomStamp();
-    let k = bar || (state.ready ? (state.customBars || state.bars).at(-1) : null);
+    const k = bar || (state.ready ? (state.customBars || state.bars).at(-1) : null);
     if (!k) { $('ohlc').title = $('ohlc').textContent = ''; return; }
-    const quote = !bar && !state.customBars && state.interval === '1d' ? state.latestQuotes?.[state.symbol] : null;
-    if (Number.isFinite(quote?.price)) {
-      k = {...k, open:quote.open ?? k.open, high:quote.high ?? k.high, low:quote.low ?? k.low, close:quote.price};
-    }
     const idx = state.bars.findIndex(b => b.timestamp === k.timestamp);
-    const prev = quote?.prevClose ?? (idx > 0 ? state.bars[idx - 1].close : k.open);
+    const prev = idx > 0 ? state.bars[idx - 1].close : k.open;
     const change = k.close - prev, pct = prev ? change / prev * 100 : 0;
     const fmt = v => Number(v).toLocaleString('en-US', {maximumFractionDigits: priceDecimalsFor(item)});
     const vol = k.volume;
@@ -1666,9 +1887,21 @@
     $('undoDrawing').onclick = () => undoDrawing(); $('redoDrawing').onclick = () => undoDrawing(true);
     window.ChartSite.onEvent('quotesUpdated', data => {
       state.latestQuotes = {...state.latestQuotes, ...data.quotes};
-      if (state.ready && !$('chart').matches(':hover')) updateChartHeader();
+      applyLiveQuote((data.updatedQuotes || data.quotes)[state.symbol]);
     });
+    window.ChartSite.onEvent('realtimeQuotes', items => applyLiveQuote(items.find(q => q?.symbol === state.symbol)));
+    window.ChartSite.onEvent('customBarsApplied', updateKlineFreshness);
+    window.ChartSite.onEvent('timezoneChanged', updateKlineFreshness);
+    setInterval(reconcileKlines, 60000);
+    setInterval(() => { if (!document.hidden) updateKlineFreshness(); }, 1000);
     $('chart').addEventListener('mouseleave', () => updateChartHeader());
+    document.addEventListener('keydown', (ev) => {
+      if (ev.defaultPrevented || ev.repeat || ev.isComposing || !ev.altKey || ev.ctrlKey || ev.metaKey || ev.shiftKey
+          || (ev.code !== 'KeyR' && ev.key.toLowerCase() !== 'r')
+          || ev.target?.closest?.('input,textarea,select') || ev.target?.isContentEditable) return;
+      ev.preventDefault();
+      location.assign($('researchLink').href);
+    });
     const initialCollapsed = isMobileViewport() ? true : readStored('chartsite.watchlistCollapsed.v1',false);
     setWatchlistCollapsed(initialCollapsed, { persist: false });
     setMobileDrawOpen(false);
@@ -1929,6 +2162,9 @@
     getSelectedOverlayId: () => state.selectedOverlay,
     getCurrentSymbol: currentSymbol,
     getActiveSymbol: () => state.symbol,
+    getKlineTarget: () => ({symbol: state.symbol, interval: state.interval, market: currentSymbol()?.market}),
+    getExchangeTimezone: () => EXCHANGE_TZ_MAP[currentSymbol()?.market] || 'Asia/Shanghai',
+    acceptKline,
     resolveSymbolAlias,
     getPriceDecimals: () => priceDecimalsFor(currentSymbol()),
     getDisplayBars: displayBars,
@@ -2019,20 +2255,13 @@
     setLegendCollapsed: (v) => { state.legendCollapsed = Boolean(v); applyLegendCollapse(); },
     applyCustomBars: barsOrNull => {
       state.customBars = barsOrNull === null ? null : barsOrNull.slice();
-      if (state.chart) { state.chart.applyNewData(displayBars()); updateChartHeader(); emitEvent('customBarsApplied',{bars:state.customBars}); }
+      if (state.chart) { state.chart.applyNewData(displayBars().slice()); updateChartHeader(); emitEvent('customBarsApplied',{bars:state.customBars}); }
     },
     appendCustomBar: bar => {
       if (!state.chart || !bar) return;
       if (!Array.isArray(state.customBars)) state.customBars = state.bars.slice();
       state.customBars.push(bar);
-      let dBar = bar;
-      if (state.candleStyle === 'heikin_ashi') {
-        const prev = state.chart.getDataList()?.at(-1);
-        const close = (bar.open + bar.high + bar.low + bar.close) / 4;
-        const open = prev ? (prev.open + prev.close) / 2 : (bar.open + bar.close) / 2;
-        dBar = { ...bar, open, close, high: Math.max(bar.high, open, close), low: Math.min(bar.low, open, close) };
-      }
-      state.chart.updateData(dBar);
+      updateChartTail(bar);
       updateChartHeader();
       emitEvent('customBarsApplied', { bars: state.customBars, incremental: true });
     },

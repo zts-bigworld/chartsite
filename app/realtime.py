@@ -10,6 +10,7 @@ import time
 from starlette.websockets import WebSocket
 
 from . import db, history, quotes, universe
+from .intervals import parse_interval
 
 try:
     import websockets
@@ -18,6 +19,8 @@ except ImportError:  # REST quotes remain usable on minimal installations.
 
 log = logging.getLogger(__name__)
 BINANCE_URL = "wss://stream.binance.com:9443/ws/!miniTicker@arr"
+BINANCE_KLINE_URL = "wss://stream.binance.com:9443/stream?streams="
+BINANCE_KLINE_INTERVALS = {"1m", "3m", "5m", "15m", "30m", "1h", "2h", "4h", "6h", "12h", "1d", "1w"}
 PUSH_INTERVAL = 0.8
 SEND_TIMEOUT = 2.0
 PREWARM_PAUSE = 1.0
@@ -38,6 +41,7 @@ def _resolve_symbols(symbols):
 class QuoteHub:
     def __init__(self):
         self.clients: dict[WebSocket, set[str]] = {}
+        self._klines: dict[WebSocket, tuple[str, str, str]] = {}
         self._lock = threading.Lock()
         self._send_locks = {}
         self._pending = {}
@@ -52,6 +56,7 @@ class QuoteHub:
     async def unregister(self, websocket: WebSocket):
         with self._lock:
             self.clients.pop(websocket, None)
+            self._klines.pop(websocket, None)
             self._pending.pop(websocket, None)
             self._send_locks.pop(websocket, None)
             sender = self._senders.pop(websocket, None)
@@ -71,6 +76,49 @@ class QuoteHub:
     def subscribed_symbols(self):
         with self._lock:
             return set().union(*self.clients.values()) if self.clients else set()
+
+    async def set_kline(self, websocket: WebSocket, symbol: str | None, interval: str | None = None):
+        if symbol is None:
+            with self._lock:
+                self._klines.pop(websocket, None)
+            return
+        if not isinstance(symbol, str) or not 0 < len(symbol) <= 100 or not isinstance(interval, str):
+            raise ValueError("subscribe_kline requires a symbol and interval")
+        _, _, interval = parse_interval(interval)
+        item = await asyncio.to_thread(universe.resolve_instrument, symbol)
+        if item is None or item["market"] != "crypto" or interval not in BINANCE_KLINE_INTERVALS:
+            raise ValueError("unsupported realtime kline symbol or interval")
+        with self._lock:
+            if websocket in self.clients:
+                self._klines[websocket] = (item["symbol"], interval, item["code"].upper())
+
+    def kline_streams(self):
+        with self._lock:
+            return {(code, interval) for _, interval, code in self._klines.values()}
+
+    def kline_symbols(self, code, interval):
+        with self._lock:
+            return {symbol for symbol, period, upstream in self._klines.values()
+                    if (upstream, period) == (code, interval)}
+
+    async def broadcast_kline(self, symbol, interval, bar):
+        with self._lock:
+            clients = [ws for ws, sub in self._klines.items() if sub[:2] == (symbol, interval)]
+        payload = {"type": "kline", "symbol": symbol, "interval": interval, "bar": bar}
+        await asyncio.gather(*(self._send_kline(ws, payload) for ws in clients))
+
+    async def _send_kline(self, websocket, payload):
+        try:
+            await self.send_json(websocket, payload)
+        except Exception:
+            await self._drop_client(websocket)
+
+    async def _drop_client(self, websocket):
+        await self.unregister(websocket)
+        try:
+            await asyncio.wait_for(websocket.close(code=1011), timeout=SEND_TIMEOUT)
+        except Exception:
+            pass
 
     async def _send(self, websocket, method, payload):
         with self._lock:
@@ -114,16 +162,13 @@ class QuoteHub:
         except asyncio.CancelledError:
             raise
         except Exception:
-            await self.unregister(websocket)
-            try:
-                await asyncio.wait_for(websocket.close(code=1011), timeout=SEND_TIMEOUT)
-            except Exception:
-                pass
+            await self._drop_client(websocket)
 
 
 hub = QuoteHub()
 _status_lock = threading.Lock()
 _status = {"binanceConnected": False, "lastMessageAt": None, "lastError": None,
+           "binanceKlineConnected": False, "lastKlineMessageAt": None, "lastKlineError": None,
            "running": False}
 _loop_task = None
 
@@ -138,7 +183,8 @@ def get_realtime_status():
         result = dict(_status)
     with hub._lock:
         result.update(clients=len(hub.clients),
-                      subscriptions=sum(len(s) for s in hub.clients.values()))
+                      subscriptions=sum(len(s) for s in hub.clients.values()),
+                      klineSubscriptions=len(hub._klines))
     result["websocketsAvailable"] = websockets is not None
     return result
 
@@ -229,6 +275,75 @@ async def binance_ws_loop(quote_hub=None):
         delay = min(delay * 2, 60)
 
 
+def _parse_binance_kline_event(payload):
+    """Return (code, interval, wire bar, quote volume) for a valid combined event."""
+    try:
+        event = payload["data"]
+        kline = event["k"]
+        code, interval = event["s"], kline["i"]
+        timestamp, closed = kline["t"], kline["x"]
+        values = [quotes.number(kline[key]) for key in ("o", "h", "l", "c", "v")]
+        if (not isinstance(code, str) or not code or interval not in BINANCE_KLINE_INTERVALS
+                or type(timestamp) is not int or timestamp <= 0 or type(closed) is not bool
+                or None in values):
+            return None
+    except (KeyError, TypeError, OverflowError):
+        return None
+    opening, high, low, close, volume = values
+    bar = {"timestamp": timestamp, "open": opening, "high": high, "low": low,
+           "close": close, "volume": volume, "closed": closed}
+    return code.upper(), interval, bar, quotes.number(kline.get("q")) or 0.0
+
+
+async def binance_kline_ws_loop(quote_hub=None):
+    quote_hub = quote_hub if quote_hub is not None else hub
+    delay = 5
+    while True:
+        streams = quote_hub.kline_streams()
+        if not streams:
+            _update_status(lastKlineError=None)
+            delay = 5
+            await asyncio.sleep(1)
+            continue
+        url = BINANCE_KLINE_URL + "/".join(
+            f"{code.lower()}@kline_{interval}" for code, interval in sorted(streams))
+        try:
+            if websockets is None:
+                raise RuntimeError("websockets dependency is unavailable")
+            async with websockets.connect(url, open_timeout=15, ping_interval=20,
+                                          ping_timeout=20, close_timeout=5) as socket:
+                _update_status(binanceKlineConnected=True, lastKlineError=None)
+                while streams == quote_hub.kline_streams():
+                    try:
+                        raw = await asyncio.wait_for(socket.recv(), timeout=1)
+                        parsed = _parse_binance_kline_event(json.loads(raw))
+                    except (asyncio.TimeoutError, ValueError, TypeError):
+                        continue
+                    if parsed is None:
+                        continue
+                    code, interval, bar, amount = parsed
+                    _update_status(lastKlineMessageAt=int(time.time() * 1000))
+                    delay = 5
+                    for symbol in quote_hub.kline_symbols(code, interval):
+                        if bar["closed"]:
+                            row = (bar["timestamp"] // 1000, bar["open"], bar["high"], bar["low"],
+                                   bar["close"], bar["volume"], amount)
+                            try:
+                                await asyncio.to_thread(db.upsert_bars, symbol, interval, [row])
+                            except Exception:
+                                log.exception("Persisting Binance kline %s %s", symbol, interval)
+                        await quote_hub.broadcast_kline(symbol, interval, bar)
+        except Exception as exc:
+            _update_status(lastKlineError=str(exc))
+            log.warning("Binance kline stream disconnected: %s; retry in %ss", exc, delay)
+        else:
+            continue
+        finally:
+            _update_status(binanceKlineConnected=False)
+        await asyncio.sleep(delay)
+        delay = min(delay * 2, 60)
+
+
 def _non_crypto_symbols(symbols):
     return [s for s in symbols if (item := universe.resolve_instrument(s)) is not None
             and item.get("market") != "crypto"]
@@ -256,7 +371,8 @@ async def start_realtime_loops():
         return
     _loop_task = asyncio.current_task()
     start_prewarm_worker()
-    tasks = [asyncio.create_task(binance_ws_loop()), asyncio.create_task(non_crypto_poll_loop())]
+    tasks = [asyncio.create_task(loop()) for loop in
+             (binance_ws_loop, binance_kline_ws_loop, non_crypto_poll_loop)]
     _update_status(running=True)
     try:
         await asyncio.gather(*tasks)

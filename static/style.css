@@ -1,6 +1,15 @@
 :root {
   color-scheme: light;
   --bg-canvas: #fffdea;
+  --bg-topbar: #fdf6d9;
+  --border-subtle: #e7dfb9;
+  --accent-soft: #e6f0fa;
+  --positive: #1a7f5a;
+  --positive-soft: #e3f4ec;
+  --warning: #94650d;
+  --warning-soft: #fbf0d6;
+  --font-sans: "Inter", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", "Cascadia Code", ui-monospace, SFMono-Regular, Consolas, monospace;
   --bg-panel: #fff;
   --bg-subtle: #f8f9fd;
   --bg-hover: #f0f3fa;
@@ -22,12 +31,12 @@
   --z-modal: 80;
   --z-palette: 90;
   --z-toast: 100;
-  --focus: #1848cc;
+  --focus: #1668b3;
   --bg: var(--bg-canvas);
   --panel: var(--bg-panel);
   --text: var(--text-primary);
   --dim: var(--text-muted);
-  --accent: #2962ff;
+  --accent: #1668b3;
   --up: #089981;
   --down: #f23645;
 }
@@ -40,7 +49,7 @@ html, body {
   height: 100dvh;
   background: var(--bg);
   color: var(--text);
-  font: 500 14px/1.48 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  font: 500 14px/1.48 var(--font-sans);
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
   font-variant-numeric: tabular-nums;
@@ -478,6 +487,8 @@ body.tv-workspace #intervals .iv-add { display:inline-flex; align-items:center; 
 body.tv-workspace #intervals .iv-add:is(:hover, .on) { color:var(--focus); background:var(--bg-active); }
 body.tv-workspace #status { max-width:130px; overflow:hidden; text-overflow:ellipsis; font-size:10px; }
 body.tv-workspace .global-link { display:flex; align-items:center; gap:3px; font-size:11px; padding:4px; }
+body.tv-workspace .research-link { flex-shrink:0; }
+body.tv-workspace .research-link [data-icon] { display:flex; }
 body.tv-workspace #workspaceGrid { flex:1; min-height:0; display:grid; grid-template-columns:58px minmax(0,1fr) 296px; }
 body.tv-workspace.watchlist-collapsed #workspaceGrid { grid-template-columns:58px minmax(0,1fr); }
 body.tv-workspace.watchlist-collapsed #watchlistPanel { display:none; }
@@ -830,7 +841,7 @@ body.tv-workspace .wl-popup button:focus-visible {
 }
 body.tv-workspace .search-field input:focus-visible { outline:none; }
 body.tv-workspace :is(.iv-group-title, .wl-empty-group, .wl-empty, .wl-load-error, .wl-range-caption, .compare-remove) { color: var(--text-muted); }
-body.tv-workspace .tv-topbar { height: 46px; flex-basis: 46px; gap: 4px; padding: 0 10px; background: var(--bg-panel); }
+body.tv-workspace .tv-topbar { height: 46px; flex-basis: 46px; gap: 4px; padding: 0 10px; background: var(--bg-topbar); border-color: var(--border-subtle); }
 body.tv-workspace .tv-top-button { height: 34px; padding: 0 9px; border-radius: 6px; font-size: 14px; font-weight: 600; }
 body.tv-workspace .tv-top-button.icon-button { width: 34px; padding: 0; }
 body.tv-workspace .symbol-trigger { min-width: 102px; font-size: 15px; font-weight: 700; }
@@ -3271,7 +3282,7 @@ body.tv-workspace .mobile-drawer-backdrop[hidden] {
     #compareTrigger, #candleStyleTrigger, #alertTrigger, #replayTrigger,
     #undoDrawing, #redoDrawing, #screenerTrigger, #newsTrigger,
     #quantHubTrigger, #layoutTrigger, #zenTrigger, #cmdPaletteTrigger,
-    #chartSettingsTrigger, #snapshotTrigger, #wsStatusBadge, .global-link,
+    #chartSettingsTrigger, #snapshotTrigger, #wsStatusBadge, .global-link:not(.research-link),
     .tv-topbar .tv-separator, .tv-topbar .spacer
   ) {
     display: none;
@@ -3403,4 +3414,89 @@ body.tv-workspace .mobile-drawer-backdrop[hidden] {
   body.tv-workspace .symbol-search-dialog footer {
     display: none;
   }
+}
+
+.alpha-switcher {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 3px;
+  padding-right: 6px;
+  margin-right: 4px;
+  border-right: 1px solid var(--border-subtle);
+}
+.alpha-brand {
+  padding: 3px 6px;
+  color: #fff;
+  background: var(--accent);
+  border-radius: 5px;
+  font-weight: 750;
+  font-size: 12px;
+}
+.alpha-switcher a {
+  padding: 4px 7px;
+  border-radius: 5px;
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 650;
+  text-decoration: none;
+}
+.alpha-switcher a:is(:hover, [aria-current="page"]) { background: var(--accent-soft); }
+.chart-live-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
+#researchMarkersToggle, #researchMarkerLayer button {
+  pointer-events: auto;
+  background: #fffef6;
+  border: 1px solid var(--border-subtle);
+  border-radius: 5px;
+  color: var(--accent);
+  font: 600 11px/1.4 var(--font-sans);
+  cursor: pointer;
+}
+#researchMarkersToggle { padding: 3px 6px; }
+#researchMarkersToggle:is([aria-pressed="true"], :hover), #researchMarkerLayer button:hover {
+  background: var(--accent-soft);
+  border-color: #a6c8e5;
+}
+#klineFreshness {
+  padding: 1px 5px;
+  border-radius: 5px;
+  color: var(--positive);
+  background: var(--positive-soft);
+  font: 600 11px/1.6 var(--font-mono);
+}
+#klineFreshness[data-stale="true"] { color: var(--warning); background: var(--warning-soft); }
+#researchMarkerLayer { position: absolute; inset: 0; z-index: 5; pointer-events: none; }
+#researchMarkerLayer button {
+  position: absolute;
+  transform: translateX(-50%);
+  width: 22px;
+  height: 24px;
+  padding: 0;
+}
+#researchMarkerPopover {
+  position: absolute;
+  z-index: 6;
+  width: min(328px, calc(100% - 8px));
+  max-height: min(230px, 45%);
+  overflow: auto;
+  padding: 8px 12px;
+  background: #fffef6;
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  box-shadow: var(--shadow-md);
+  font-size: 12px;
+}
+#researchMarkerPopover h3 { margin: 4px 0; font: 600 11px/1.5 var(--font-mono); }
+#researchMarkerPopover div { padding: 4px 0; border-top: 1px solid var(--border-subtle); }
+#researchMarkerPopover a { color: var(--accent); overflow-wrap: anywhere; }
+#researchMarkerPopover small { display: block; color: #4e4a37; }
+:is(.alpha-switcher a, #researchMarkersToggle, #researchMarkerLayer button, #researchMarkerPopover a):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+@media (max-width: 760px) {
+  .alpha-switcher { padding-right: 2px; margin-right: 0; gap: 0; }
+  .alpha-switcher a { padding-inline: 3px; }
+  .alpha-brand { padding-inline: 4px; font-size: 10px; }
+  body.tv-workspace .tv-topbar { overflow-x: auto; scrollbar-width: none; }
 }

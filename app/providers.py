@@ -23,7 +23,8 @@ import requests
 BINANCE_KLINES = "https://api.binance.com/api/v3/klines"
 CN_TZ = ZoneInfo("Asia/Shanghai")
 
-BS_FREQ = {"30m": "30", "60m": "60", "1d": "d", "1w": "w"}
+CN_INTRADAY_SCALES = {"5m": 5, "15m": 15, "30m": 30, "60m": 60}
+BS_FREQ = {**{interval: str(scale) for interval, scale in CN_INTRADAY_SCALES.items()}, "1d": "d", "1w": "w"}
 # baostock rejects the "time" field for daily/weekly/monthly frequencies.
 BS_FIELDS_INTRADAY = "date,time,open,high,low,close,volume,amount"
 BS_FIELDS_DAILY = "date,open,high,low,close,volume,amount"
@@ -391,6 +392,53 @@ def _cn_ts(date_str: str, time_str: str, intraday: bool) -> int | None:
     except (ValueError, TypeError):
         return None
     return int(stamp.timestamp())
+
+
+def _cn_intraday_row(stamp, opening, high, low, close, volume, amount=0):
+    # Both feeds label each bar with its local closing minute, as BaoStock does.
+    ts = int(dt.datetime.fromisoformat(stamp).replace(tzinfo=CN_TZ).timestamp())
+    values = tuple(map(float, (opening, high, low, close, volume, amount)))
+    if not all(map(math.isfinite, values)):
+        raise ValueError("non-finite A-share intraday values")
+    return (ts, *values)
+
+
+def fetch_cn_intraday(code: str, interval: str) -> list[tuple]:
+    """Fetch recent A-share minute bars, preferring Sina over Eastmoney."""
+    scale = CN_INTRADAY_SCALES.get(interval)
+    match = re.fullmatch(r"(sh|sz)\.?([0-9]{6})", code.lower())
+    if scale is None or match is None:
+        raise ProviderError(f"unsupported A-share intraday request: {code} {interval}")
+    exchange, digits = match.groups()
+    try:
+        response = requests.get(
+            "https://quotes.sina.cn/cn/api/jsonp_v2.php/var%20_=/CN_MarketDataService.getKLineData",
+            params={"symbol": exchange + digits, "scale": scale, "ma": "no", "datalen": 240},
+            headers=SINA_HEADERS, timeout=8,
+        )
+        response.raise_for_status()
+        body = response.text.partition("=")[2] if "=" in response.text else response.text
+        data, _ = json.JSONDecoder().raw_decode(body.lstrip(" \t\r\n("))
+        if data:
+            return sorted(_cn_intraday_row(
+                row["day"], row["open"], row["high"], row["low"], row["close"],
+                row["volume"], row.get("amount") or 0,
+            ) for row in data)
+    except (requests.RequestException, ValueError, TypeError, KeyError, AttributeError):
+        pass
+
+    response = requests.get(
+        "https://push2his.eastmoney.com/api/qt/stock/kline/get",
+        params={"secid": f"{int(exchange == 'sh')}.{digits}", "klt": scale, "fqt": 1, "lmt": 240,
+                "end": "20500101", "fields1": "f1", "fields2": "f51,f52,f53,f54,f55,f56,f57"},
+        headers=YAHOO_HEADERS, timeout=8,
+    )
+    response.raise_for_status()
+    rows = []
+    for line in (response.json().get("data") or {}).get("klines", []):
+        stamp, opening, close, high, low, lots, amount = line.split(",")
+        rows.append(_cn_intraday_row(stamp, opening, high, low, close, float(lots) * 100, amount))
+    return sorted(rows)
 
 
 def fetch_sina_futures(code: str, interval: str) -> list[tuple]:

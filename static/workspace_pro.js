@@ -771,7 +771,7 @@
     ws: null, connected: false,
     subscribedCount: 0, lastMessageAt: null,
     reconnectDelay: 3000, reconnectTimer: null,
-    subscribedSymbols: [],
+    subscribedSymbols: [], klineKey: '',
   };
 
   function connectWs() {
@@ -787,6 +787,7 @@
       wsState.reconnectDelay = 3000;
       updateWsDot(true);
       sendWsSubscribe();
+      syncKlineSubscription();
     };
     ws.onmessage = function (e) {
       wsState.lastMessageAt = Date.now();
@@ -794,12 +795,15 @@
         var msg = JSON.parse(e.data);
         if (msg && msg.type === 'quotes' && Array.isArray(msg.items)) {
           handleRealtimeQuotes(msg.items);
+        } else if (msg?.type === 'kline') {
+          window.ChartSite.acceptKline(msg);
         }
       } catch (_) {}
     };
     ws.onclose = function () {
       wsState.connected = false;
       wsState.ws = null;
+      wsState.klineKey = '';
       updateWsDot(false);
       scheduleWsReconnect();
     };
@@ -827,6 +831,19 @@
     wsState.subscribedSymbols = syms;
     wsState.subscribedCount = syms.length;
     try { wsState.ws.send(JSON.stringify({ action: 'subscribe', symbols: syms })); } catch (_) {}
+  }
+
+  // Keep this list aligned with BINANCE_KLINE_INTERVALS in app/realtime.py.
+  const nativeKlineIntervals = new Set(['1m', '3m', '5m', '15m', '30m', '1h', '2h', '4h', '6h', '12h', '1d', '1w']);
+  function syncKlineSubscription() {
+    const ws = wsState.ws;
+    if (ws?.readyState !== WebSocket.OPEN) return;
+    const {symbol, interval, market} = window.ChartSite.getKlineTarget();
+    const key = symbol && market === 'crypto' && nativeKlineIntervals.has(interval) ? symbol + '/' + interval : '';
+    if (key === wsState.klineKey) return;
+    if (key) ws.send(JSON.stringify({action: 'subscribe_kline', symbol, interval}));
+    else ws.send(JSON.stringify({action: 'unsubscribe_kline'}));
+    wsState.klineKey = key;
   }
 
   function handleRealtimeQuotes(items) {
@@ -1260,6 +1277,7 @@
     }, true);
 
     /* ChartSite event wiring */
+    CS.onEvent('barsLoading', syncKlineSubscription);
     CS.onEvent('symbolChanged', function (d) {
       subCharts.forEach(refreshSubChartDrawings);
       if (zenActive) refreshZenExitLabel();

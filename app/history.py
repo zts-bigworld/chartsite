@@ -9,12 +9,14 @@ from concurrent.futures import ThreadPoolExecutor
 from zoneinfo import ZoneInfo
 
 from . import db
-from .intervals import resample_bars, resolve_plan
+from .intervals import interval_seconds, resample_bars, resolve_plan
 from .providers import (
     BaostockSession,
+    CN_INTRADAY_SCALES,
     fetch_binance,
     fetch_bitfinex_daily,
     fetch_bitstamp_daily,
+    fetch_cn_intraday,
     fetch_eodhd,
     fetch_fred,
     fetch_sina_futures,
@@ -44,8 +46,8 @@ EARLY_CRYPTO_DAILY = {
 }
 
 REFRESH_SECONDS = {
-    "crypto": 300,
-    "crypto_perp": 300,
+    "crypto": 45,
+    "crypto_perp": 45,
     "fx": 300,
     "commodity": 300,
     "index": 300,
@@ -63,6 +65,32 @@ REFRESH_SECONDS = {
     "yield": 1800,
     "macro": 3600,
 }
+
+QUOTA_REFRESH_SECONDS = {"Twelve Data": 300, "EODHD": 14400, "FRED": 3600}
+
+
+def _effective_refresh_seconds(item, base_interval):
+    market, source = item["market"], item.get("source")
+    if market == "cn" or source == "BaoStock":
+        now = dt.datetime.now(SHANGHAI)
+        minute = now.time().replace(second=0, microsecond=0)
+        if now.weekday() < 5 and (dt.time(9, 15) <= minute <= dt.time(11, 35)
+                                  or dt.time(12, 55) <= minute <= dt.time(15, 10)):
+            return 60
+        return REFRESH_SECONDS["cn"]
+    if market in {"twse", "tpex"}:
+        now = dt.datetime.now(TAIPEI)
+        minute = now.time().replace(second=0, microsecond=0)
+        if now.weekday() < 5 and dt.time(8, 55) <= minute <= dt.time(13, 35):
+            return 120
+        return REFRESH_SECONDS[market]
+    if source in QUOTA_REFRESH_SECONDS:
+        return QUOTA_REFRESH_SECONDS[source]
+    if market == "fx" and base_interval in FX_INTRADAY_STEPS:
+        return REFRESH_SECONDS[market]
+    if source == "Sina Spot":
+        return 180
+    return REFRESH_SECONDS.get(market, 3600)
 
 
 def day_timestamp(day, tz=dt.timezone.utc):
@@ -126,12 +154,35 @@ def taiwan_bars(code, market, watermark):
 
 def _download_baostock(code, interval, watermark):
     today = dt.datetime.now(SHANGHAI).date()
+    intraday = interval in CN_INTRADAY_SCALES
     if watermark:
         start = dt.datetime.fromtimestamp(watermark, SHANGHAI).date() - dt.timedelta(days=3)
     else:
-        start = dt.date(2020, 1, 1) if interval in ("30m", "60m") else HISTORY_START_DATE
-    with BAO_LOCK, BaostockSession() as session:
-        return session.fetch(code, interval, start, today)
+        start = dt.date(2020, 1, 1) if intraday else HISTORY_START_DATE
+    baseline_error = None
+    try:
+        with BAO_LOCK, BaostockSession() as session:
+            baseline = session.fetch(code, interval, start, today)
+    except Exception as exc:
+        if not intraday:
+            raise
+        log.warning("BaoStock %s %s history: %s", code, interval, exc)
+        baseline = []
+        baseline_error = exc
+    if not intraday:
+        return baseline
+    try:
+        live = fetch_cn_intraday(code, interval)
+    except Exception as exc:
+        if baseline_error is not None:
+            raise exc from baseline_error
+        log.warning("Live A-share %s %s history: %s", code, interval, exc)
+        return baseline
+    if not live and baseline_error is not None:
+        raise baseline_error
+    merged = {row[0]: row for row in baseline}
+    merged.update((row[0], row) for row in live)
+    return [merged[ts] for ts in sorted(merged)]
 
 
 FX_INTRADAY_STEPS = {"15m": 900, "30m": 1800, "1h": 3600}
@@ -319,6 +370,10 @@ def _can_fast_path(item, base_interval, base_limit):
     symbol, market = item["symbol"], item["market"]
     if market == "fx" or symbol not in FIXED or base_interval not in (item.get("intervals") or []):
         return False
+    last = db.last_ts(symbol, base_interval)
+    fresh_for = interval_seconds(base_interval) + _effective_refresh_seconds(item, base_interval)
+    if last is None or time.time() > last + fresh_for:
+        return False
     key = (symbol, base_interval)
     count_now = db.count_bars(symbol, base_interval)
     if market in {"crypto", "crypto_perp"}:
@@ -342,25 +397,15 @@ def _load_base_bars(item, base_interval, base_limit):
     if _can_fast_path(item, base_interval, base_limit):
         return db.get_bars(symbol, base_interval, base_limit), False
 
-    is_fixed_default = market != "fx" and symbol in FIXED and base_interval in (item.get("intervals") or [])
     key = (symbol, base_interval)
     with LOCKS[hash(key) % len(LOCKS)]:
         now = time.monotonic()
         last_run, stale = ATTEMPTS.get(key, (float("-inf"), False))
-        source = item.get("source") or ""
-        base_wait = (
-            14400 if source == "EODHD"
-            else 3600 if source == "FRED"
-            else 1800 if source == "BaoStock"
-            else REFRESH_SECONDS["fx"] if market == "fx" and base_interval in FX_INTRADAY_STEPS
-            else 180 if source == "Sina Spot"
-            else 300 if source == "Twelve Data"
-            else REFRESH_SECONDS.get(market, 3600)
-        )
-        wait = 90 if stale else base_wait
-        count_now = db.count_bars(symbol, base_interval)
+        wait = _effective_refresh_seconds(item, base_interval)
+        if stale and item.get("source") not in QUOTA_REFRESH_SECONDS and market != "fx":
+            wait = max(wait, 90)
 
-        if (not is_fixed_default and now - last_run >= wait) or (is_fixed_default and count_now == 0):
+        if now - last_run >= wait:
             stale = False
             try:
                 with PROVIDER_SLOTS:

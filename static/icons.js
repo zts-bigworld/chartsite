@@ -31,6 +31,7 @@
     settings: '<path d="m7 2 .75-1.5h4.5L13 2l3 1.5 1.5 3-1.5 2v4l1.5 2-1.5 3L13 18l-.75 1.5h-4.5L7 18l-3-1.5-1.5-3 1.5-2V8l-1.5-2 1.5-3Z"/><circle cx="10" cy="10" r="3"/>',
     screener: '<path d="M2.5 4.5h15L12 10.8v5l-4 2v-7Z"/>',
     news: '<path d="M3 4h11a1 1 0 0 1 1 1v9a2 2 0 0 1-4 0V7H3V4z"/><path d="M6 8h6M6 11h6M6 14h4"/>',
+    research: '<path d="M5 2.5h7l3.5 3.5v11.5H5z"/><path d="M12 2.5V6h3.5M7.5 10h5M7.5 13h5M7.5 15.5h3"/>',
     camera: '<path d="M2 7a1 1 0 0 1 1-1h1.5L7 4h6l2.5 2H17a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1Z"/><circle cx="10" cy="11" r="3"/>',
     objectTree: '<rect x="1.5" y="2" width="5" height="4" rx=".5"/><rect x="1.5" y="9" width="5" height="4" rx=".5"/><rect x="1.5" y="15.5" width="5" height="3" rx=".5"/><path d="M6.5 4H10a1 1 0 0 1 1 1v6"/><path d="M6.5 11H10"/><rect x="13.5" y="2.5" width="5" height="3.5" rx=".5"/><rect x="13.5" y="9" width="5" height="4" rx=".5"/><path d="M11 5.5H13.5M11 11H13.5"/>',
     clock: '<circle cx="10" cy="10" r="8"/><path d="M10 5.5V10l3.5 3"/>',

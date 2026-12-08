@@ -23,6 +23,7 @@ from pydantic import BaseModel, Field
 from . import alerts, db, news, preset_groups
 from . import formulas, fundamentals, screener
 from . import backtest, heatmap, macro, portfolio, radar, realtime, rrg
+from . import research_proxy
 from .config import WATCHLIST, display_name, intervals_for
 from .history import load_bars
 from .intervals import parse_interval, resolve_plan
@@ -62,17 +63,21 @@ async def _startup() -> None:
     task = getattr(app.state, "realtime_task", None)
     if task is None or task.done():
         app.state.realtime_task = asyncio.create_task(realtime.start_realtime_loops())
+    research_proxy.init_research_proxy()
     log.info("chartsite security: %s", describe_security())
 
 
 @app.on_event("shutdown")
 async def _shutdown() -> None:
-    task = getattr(app.state, "realtime_task", None)
-    if task is not None:
-        task.cancel()
-        with suppress(asyncio.CancelledError):
-            await task
-        app.state.realtime_task = None
+    try:
+        task = getattr(app.state, "realtime_task", None)
+        if task is not None:
+            task.cancel()
+            with suppress(asyncio.CancelledError):
+                await task
+            app.state.realtime_task = None
+    finally:
+        await research_proxy.close_research_proxy()
 
 
 @app.get("/healthz")
@@ -431,6 +436,7 @@ def klines(
     symbol: str = Query(...),
     interval: str = Query("1d"),
     limit: int = Query(800, ge=50, le=10000),
+    since: int | None = Query(None, ge=0),
 ) -> dict:
     item = resolve_instrument(symbol)
     if item is None:
@@ -451,7 +457,12 @@ def klines(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     if stale and not bars:
         raise HTTPException(status_code=503, detail="行情源暂不可用，稍后重试")
-    return {"symbol": symbol, "interval": canonical, "count": len(bars), "bars": bars, "stale": stale}
+    last_bar_ts = bars[-1]["timestamp"] if bars else None
+    if since is not None:
+        since_ms = since * 1000 if since < 10_000_000_000 else since
+        bars = [bar for bar in bars if bar["timestamp"] >= since_ms]
+    return {"symbol": symbol, "interval": canonical, "count": len(bars), "bars": bars, "stale": stale,
+            "lastBarTs": last_bar_ts, "serverTime": int(time.time() * 1000)}
 
 
 class DrawingPrefsIn(BaseModel):
@@ -947,6 +958,12 @@ async def quote_websocket(ws: WebSocket) -> None:
                     await realtime.hub.send_text(ws, "pong")
                 elif isinstance(payload, dict) and payload.get("action") == "subscribe":
                     await realtime.hub.set_symbols(ws, payload.get("symbols"))
+                elif isinstance(payload, dict) and payload.get("action") == "subscribe_kline":
+                    if payload.get("symbol") is None:
+                        raise ValueError("subscribe_kline requires a symbol and interval")
+                    await realtime.hub.set_kline(ws, payload.get("symbol"), payload.get("interval"))
+                elif isinstance(payload, dict) and payload.get("action") == "unsubscribe_kline":
+                    await realtime.hub.set_kline(ws, None)
                 else:
                     raise ValueError("请发送 subscribe 消息或 ping")
             except (ValueError, TypeError) as exc:
@@ -967,4 +984,5 @@ def global_chart() -> FileResponse:
     return FileResponse(os.path.join(STATIC_DIR, "global.html"))
 
 
+app.include_router(research_proxy.router)
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")

@@ -2050,7 +2050,7 @@
           return;
         }
       }
-      // Drawing hotkeys. Alt+R / Alt+I / Alt+P / Alt+L (no Shift) stay with the price axis module.
+      // Drawing hotkeys. Alt+Shift+R draws a rectangle, while Alt+R opens research.
       if (ev.altKey && !ev.ctrlKey && !ev.metaKey && !ev.repeat) {
         const code = ev.code || (ev.key && ev.key.length === 1 ? `Key${ev.key.toUpperCase()}` : '');
         const tool = ev.shiftKey ? SHIFT_HOTKEYS[code] : HOTKEYS[code];

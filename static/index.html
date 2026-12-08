@@ -1,8 +1,12 @@
 <!DOCTYPE html>
 <html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>图表 · 观察清单</title><link rel="stylesheet" href="/static/style.css?v=37"></head>
+<title>Alpha Desk · 看盘</title><link rel="stylesheet" href="/static/style.css?v=39"></head>
 <body class="tv-workspace">
 <header id="topToolbar" class="tv-topbar" aria-label="图表工具栏">
+ <nav class="alpha-switcher" aria-label="Alpha Desk">
+  <span class="alpha-brand">Alpha Desk</span><a href="/" aria-current="page">看盘</a>
+  <a id="researchLink" class="research-link" href="/research/" title="研报台">研报</a>
+ </nav>
  <button id="symbolTrigger" class="tv-top-button symbol-trigger" title="搜索品种 (/)" aria-label="切换或搜索品种"><span id="symbolShort">XAUUSD</span><span data-icon="search" aria-hidden="true"></span></button>
  <button id="compareTrigger" class="tv-top-button icon-button" title="对比或叠加商品" aria-label="对比或叠加商品" data-icon="plusCircle"></button>
  <div class="tv-separator"></div><div id="intervals" class="seg"></div><div class="tv-separator"></div>
@@ -37,6 +41,7 @@
    <div id="chartWatermark" class="chart-watermark" aria-hidden="true" hidden><div id="watermarkTitle" class="watermark-title"></div><div id="watermarkDescription" class="watermark-description"></div></div>
    <div id="chartHeaderOverlay">
     <div class="chart-symbol-row"><button id="legendCollapseBtn" class="tv-legend-collapse-btn" title="折叠图例" aria-expanded="true" aria-label="折叠/展开图例"></button><span id="chartBadge" class="chart-badge">AU</span><span id="chartTitle"></span><span id="ohlc" class="ohlc"></span></div>
+    <div class="chart-live-controls"><button type="button" id="researchMarkersToggle" aria-pressed="true" aria-controls="researchMarkerLayer">研报标注</button><span id="klineFreshness" hidden></span></div>
     <div id="mtfStrip" class="tv-mtf-strip" aria-label="多周期共振状态" hidden></div>
     <div id="indicatorLegend" class="tv-ind-legend" aria-label="主图指标图例" hidden></div>
     <div id="compareLegend"></div>
@@ -109,19 +114,20 @@
 
 
 <script src="/static/klinecharts.min.js"></script>
-<script src="/static/icons.js?v=6"></script>
-<script src="/static/app.js?v=27"></script>
+<script src="/static/icons.js?v=7"></script>
+<script src="/static/app.js?v=29"></script>
 <script src="/static/indicators.js?v=4"></script>
-<script src="/static/price_axis_menu.js?v=9"></script>
+<script src="/static/price_axis_menu.js?v=10"></script>
 <script src="/static/search_compare.js?v=9"></script>
-<script src="/static/watchlist.js?v=20"></script>
+<script src="/static/watchlist.js?v=21"></script>
 <script src="/static/drawings_overlays.js?v=8"></script>
 <script src="/static/drawing_settings_modal.js?v=7"></script>
-<script src="/static/drawing_toolbar.js?v=13"></script>
+<script src="/static/drawing_toolbar.js?v=14"></script>
 <script src="/static/news_drawer.js?v=7"></script>
 <script src="/static/screener_drawer.js?v=4"></script>
 <script src="/static/replay_alerts.js?v=3"></script>
-<script src="/static/chart_extras.js?v=7"></script>
-<script src="/static/workspace_pro.js?v=8"></script>
+<script src="/static/chart_extras.js?v=8"></script>
+<script src="/static/workspace_pro.js?v=9"></script>
+<script src="/static/research_markers.js?v=1"></script>
 <script src="/static/quant_hub.js?v=5"></script>
 </body></html>

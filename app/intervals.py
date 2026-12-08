@@ -47,6 +47,11 @@ def parse_interval(raw: str) -> tuple[int, str, str]:
     return count, unit, f"{count}{unit}"
 
 
+def interval_seconds(interval: str) -> int:
+    count, unit, _ = parse_interval(interval)
+    return count * {"m": 60, "h": 3600, "d": 86400, "w": 604800, "M": 2592000, "y": 31536000}[unit]
+
+
 def resolve_plan(item: dict, raw_interval: str) -> dict:
     count, unit, canonical = parse_interval(raw_interval)
     market = item["market"]

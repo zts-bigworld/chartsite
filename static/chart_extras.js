@@ -358,7 +358,7 @@
       return btn;
     }
 
-    ctxMenu.appendChild(row('\u91cd\u7f6e\u56fe\u8868\u89c6\u56fe', 'Alt+R', function() { dispatchAlt('r'); }));
+    ctxMenu.appendChild(row('\u91cd\u7f6e\u56fe\u8868\u89c6\u56fe', 'Alt+0', function() { dispatchAlt('0'); }));
     ctxMenu.appendChild(row('\u8df3\u8f6c\u5230\u65e5\u671f\u2026', 'Alt+G', showJumpModal));
     ctxMenu.appendChild(row('\u6d4b\u91cf\u6da8\u8dcc\u5e45\u4e0e\u65f6\u95f4', 'Shift+\u70b9\u51fb', function() {
       var chart = CS.getChart();
@@ -840,6 +840,7 @@
       title: '搜索与全局',
       rows: [
         ['打开品种搜索 / 公式输入', '/'],
+        ['检索当前品种的研报', 'Alt+R'],
         ['打开全局命令面板', 'Ctrl+K'],
         ['打开键盘快捷键列表', '?'],
         ['关闭弹窗 / 退出工具 / 退出专注模式', 'Esc'],
@@ -869,7 +870,7 @@
         ['放大 / 缩小时间轴', '+ / - 或 滚轮'],
         ['缩放 / 微调 / 重置价格轴', 'Y轴滚轮 / Shift+滚轮 / 双击'],
         ['跳转到指定日期', 'Alt+G'],
-        ['重置图表视图与价格坐标', 'Alt+R'],
+        ['重置图表视图与价格坐标', 'Alt+0'],
         ['对数 / 百分比 / 翻转坐标', 'Alt+L / Alt+P / Alt+I'],
         ['回放单步前进（回放中）', 'Shift+→'],
       ]

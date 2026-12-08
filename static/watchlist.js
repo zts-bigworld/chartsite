@@ -873,11 +873,12 @@
     try {
       for(let start=0;start<ids.length;start+=60) {
         const data=await C.api('/api/quotes',{method:'POST',body:JSON.stringify({symbols:ids.slice(start,start+60)})});
+        const updatedQuotes = {};
         for(const [symbol,q] of Object.entries(data.quotes||{})) {
           // An unavailable provider must not replace a useful cached quote.
-          if(finite(q?.price)||!quotes[symbol]) { quotes[symbol]=q; updated.add(symbol); }
+          if(finite(q?.price)||!quotes[symbol]) { quotes[symbol]=q; updated.add(symbol); updatedQuotes[symbol]=q; }
         }
-        emit('quotesUpdated',{quotes:copy(quotes),ts:data.ts});
+        emit('quotesUpdated',{quotes:copy(quotes),updatedQuotes,ts:data.ts});
       }
       updateQuoteRows(updated);
       if(savedRevision===revision) notice('');
