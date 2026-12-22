@@ -800,8 +800,7 @@
     const rect = anchor?.getBoundingClientRect();
     const anchorTop = (rect?.bottom || 0) + 6;
     if (zen) pop.style.setProperty('--zen-interval-popover-top', `${anchorTop}px`);
-    const anchorLeft = rect && (zen ? rect.right - pop.offsetWidth : rect.left);
-    const left = Number.isFinite(pos?.left) ? pos.left : anchorLeft ?? 8;
+    const left = Number.isFinite(pos?.left) ? pos.left : rect?.left ?? 8;
     const top = Number.isFinite(pos?.top) ? pos.top : anchorTop;
     pop.style.left = `${Math.max(8, Math.min(left, window.innerWidth - pop.offsetWidth - 8))}px`;
     pop.style.top = `${Math.max(8, Math.min(top, window.innerHeight - pop.offsetHeight - 8))}px`;
@@ -816,7 +815,7 @@
     }
   }
 
-  function openIntervalPopover(anchor = intervalPopoverAnchor(), focusInput = true) {
+  function openIntervalPopover(anchor = intervalPopoverAnchor(), focusCurrent = true) {
     const pop = $('intervalPopover');
     $('customIvError').hidden = true;
     renderCustomIntervalList();
@@ -825,10 +824,7 @@
     pop.hidden = false;
     positionIntervalPopover(undefined, anchor);
     syncIntervalPopoverToggles();
-    if (focusInput) {
-      $('customIvCount').focus();
-      $('customIvCount').select();
-    }
+    if (focusCurrent) ($('presetIntervals').querySelector('.iv-preset.on button') || $('customIvCount')).focus({ preventScroll: true });
   }
 
   function closeIntervalPopover() {
@@ -984,7 +980,8 @@
     document.addEventListener('click', (ev) => {
       const pop = $('intervalPopover');
       if (pop.hidden || intervalPopoverPinned) return;
-      if (pop.contains(ev.target) || ev.target.closest('.iv-add, #zenIntervalMoreBtn')) return;
+      // Starring redraws the list, so the clicked button may already be detached here.
+      if (ev.composedPath().includes(pop) || ev.target.closest('.iv-add, #zenIntervalMoreBtn')) return;
       closeIntervalPopover();
     });
 
@@ -1331,12 +1328,13 @@
 
   function renderPresetIntervals() {
     const box = $('presetIntervals'); box.replaceChildren();
-    for (const [name, units] of [['分钟 / 小时',['m','h']],['日 / 周',['d','w']],['月 / 年',['M','y']]]) {
+    for (const [name, units] of [['分时',['m','h']],['日周',['d','w']],['月年',['M','y']]]) {
       const group = document.createElement('div'); group.className = 'iv-group';
-      const title = document.createElement('div'); title.className = 'iv-group-title'; title.textContent = name; group.append(title);
+      const title = document.createElement('div'); title.className = 'iv-group-title'; title.textContent = name;
+      const options = document.createElement('div'); options.className = 'iv-options'; group.append(title, options);
       for (const iv of [...DEFAULT_INTERVALS, ...state.customIntervals].filter(x => units.includes(parseInterval(x)?.unit))) {
-        const row = document.createElement('div'); row.className = 'iv-preset';
-        const choose = document.createElement('button'); choose.textContent = formatIntervalLabel(iv) + ' (' + iv + ')';
+        const row = document.createElement('div'); row.className = 'iv-preset' + (iv === state.interval ? ' on' : '');
+        const choose = document.createElement('button'); choose.textContent = formatIntervalLabel(iv); choose.title = iv;
         choose.className = iv === state.interval ? 'on' : ''; choose.disabled = !supportsInterval(currentSymbol(),iv);
         choose.onclick = () => {
           if (!intervalPopoverPinned) closeIntervalPopover();
@@ -1347,7 +1345,7 @@
         pin.onclick = () => {
           state.pinnedIntervals = state.pinnedIntervals.includes(iv) ? state.pinnedIntervals.filter(x => x !== iv) : [...state.pinnedIntervals,iv];
           storeSetting('chartsite.pinnedIntervals.v1',state.pinnedIntervals); renderIntervals();
-        }; row.append(choose,pin); group.append(row);
+        }; row.append(choose,pin); options.append(row);
       } box.append(group);
     }
   }

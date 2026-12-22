@@ -1,6 +1,6 @@
 <!DOCTYPE html>
 <html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Alpha Desk · 看盘</title><link rel="stylesheet" href="/static/style.css?v=48"></head>
+<title>Alpha Desk · 看盘</title><link rel="stylesheet" href="/static/style.css?v=49"></head>
 <body class="tv-workspace">
 <header id="topToolbar" class="tv-topbar" aria-label="图表工具栏">
  <nav class="alpha-switcher" aria-label="Alpha Desk">
@@ -73,8 +73,9 @@
     <button type="button" id="ivPinPanelBtn" class="iv-pop-icon-btn" title="固定在界面（切换周期不自动收起）" aria-label="固定在界面" aria-pressed="false"></button>
     <button type="button" id="ivClosePanelBtn" class="iv-pop-icon-btn" title="关闭周期面板" aria-label="关闭周期面板"></button>
   </div>
-  <div id="presetIntervals"></div><div class="iv-pop-title">自定义周期</div>
+  <div id="presetIntervals"></div>
   <form id="customIvForm" class="iv-pop-form">
+    <span class="iv-group-title">自定义</span>
     <input id="customIvCount" type="number" min="1" max="1440" step="1" value="6" aria-label="周期数量">
     <select id="customIvUnit" aria-label="周期单位">
       <option value="m">分钟 (m)</option>
@@ -84,12 +85,12 @@
       <option value="M">月 (M)</option>
       <option value="y">年 (y)</option>
     </select>
-    <button type="submit" class="tv-btn primary sm">添加并切换</button>
+    <button type="submit" class="tv-btn primary sm">添加</button>
   </form>
   <div id="customIvError" class="iv-pop-err" hidden></div>
   <div id="customIvList" class="iv-custom-list"></div>
   <div class="iv-pop-foot">
-    <span class="iv-pop-hint">支持如 15m、6h、10d、2w、6M</span>
+    <span class="iv-pop-hint">点星标，固定到顶栏</span>
     <button type="button" id="customIvReset" class="btn-link">恢复默认</button>
   </div>
 </div>
@@ -120,7 +121,7 @@
 <script src="/static/klinecharts.min.js"></script>
 <script src="/static/icons.js?v=7"></script>
 <script src="/static/symbol_icons.js?v=1"></script>
-<script src="/static/app.js?v=36"></script>
+<script src="/static/app.js?v=37"></script>
 <script src="/static/indicators.js?v=4"></script>
 <script src="/static/price_axis_menu.js?v=14"></script>
 <script src="/static/search_compare.js?v=10"></script>
