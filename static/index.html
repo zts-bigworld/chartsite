@@ -1,6 +1,6 @@
 <!DOCTYPE html>
 <html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Alpha Desk · 看盘</title><link rel="stylesheet" href="/static/style.css?v=45"></head>
+<title>Alpha Desk · 看盘</title><link rel="stylesheet" href="/static/style.css?v=46"></head>
 <body class="tv-workspace">
 <header id="topToolbar" class="tv-topbar" aria-label="图表工具栏">
  <nav class="alpha-switcher" aria-label="Alpha Desk">
@@ -17,19 +17,13 @@
  <div class="tv-separator"></div>
  <button id="undoDrawing" class="tv-top-button icon-button" title="撤销 (Ctrl+Z)" aria-label="撤销" data-icon="undo"></button>
  <button id="redoDrawing" class="tv-top-button icon-button" title="重做 (Ctrl+Y)" aria-label="重做" data-icon="redo"></button>
- <div class="tv-separator"></div>
- <button id="screenerTrigger" class="tv-top-button" title="选股器 (Alt+S)" aria-label="选股器"><span data-icon="screener" aria-hidden="true"></span><span>选股器</span></button>
- <button id="newsTrigger" class="tv-top-button" title="新闻" aria-label="新闻"><span data-icon="news" aria-hidden="true"></span><span>新闻</span></button>
+ <div class="spacer"></div><span id="status" class="status" role="status" aria-live="polite">加载中</span>
+ <span id="wsStatusBadge" role="status"><span id="wsStatusDot" class="ws-dot" aria-hidden="true"></span><span id="wsStatusText">离线</span></span>
  <button id="quantHubTrigger" class="tv-top-button" title="量化与分析中心 (Alt+Q)" aria-label="量化与分析中心"><span data-icon="quantHub" aria-hidden="true"></span><span>量化</span></button>
  <button id="layoutTrigger" class="tv-top-button icon-button" title="多图分屏布局" aria-label="多图分屏布局" aria-expanded="false" data-icon="layoutGrid"></button>
  <button id="zenTrigger" class="tv-top-button icon-button" title="专注看盘模式 (Alt+Z)" aria-label="专注看盘模式" aria-pressed="false" data-icon="zen"></button>
- <button id="cmdPaletteTrigger" class="tv-top-button icon-button" title="全局命令面板 (Ctrl+K)" aria-label="全局命令面板" data-icon="command"></button>
  <button id="chartSettingsTrigger" class="tv-top-button icon-button" title="图表设置" aria-label="图表设置" data-icon="settings"></button>
- <button id="snapshotTrigger" class="tv-top-button icon-button" title="拍照/快照" aria-label="拍照/快照" data-icon="camera"></button>
- <button id="shortcutsTrigger" class="tv-top-button icon-button" title="键盘快捷键 (?)" aria-label="键盘快捷键" data-icon="keyboard"></button>
- <div class="spacer"></div><span id="status" class="status" role="status" aria-live="polite">加载中</span>
- <span id="wsStatusBadge" role="status"><span id="wsStatusDot" class="ws-dot" aria-hidden="true"></span><span id="wsStatusText">离线</span></span>
- <a class="global-link" title="全球图表" aria-label="全球图表" href="/global">全球图表<span data-icon="external" aria-hidden="true"></span></a>
+ <button id="topMoreTrigger" class="tv-top-button icon-button" title="更多功能" aria-label="更多功能" aria-expanded="false" aria-controls="topMoreMenu" data-icon="more"></button>
  <button id="mobileDrawToggle" class="tv-top-button icon-button mobile-only" title="显示 / 隐藏画线工具" aria-label="显示或隐藏画线工具" aria-expanded="false" data-icon="segment"></button>
  <button id="watchlistToggle" class="tv-top-button icon-button" title="折叠 / 展开观察清单" aria-label="折叠 / 展开观察清单" aria-expanded="true" data-icon="sidebar"></button>
 </header>
@@ -59,6 +53,14 @@
 <div id="mobileDrawerBackdrop" class="mobile-drawer-backdrop" hidden></div>
 <div hidden><select id="market"></select><input id="symbolSearch"><select id="symbol"></select></div>
 <div id="candleStyleMenu" class="workspace-popover" hidden></div>
+<div id="topMoreMenu" class="workspace-popover top-more-menu" role="group" aria-label="更多功能" hidden>
+ <button type="button" id="screenerTrigger"><span data-icon="screener" aria-hidden="true"></span><span>选股器</span><kbd>Alt+S</kbd></button>
+ <button type="button" id="newsTrigger"><span data-icon="news" aria-hidden="true"></span><span>新闻</span></button>
+ <button type="button" id="snapshotTrigger"><span data-icon="camera" aria-hidden="true"></span><span>图表截图</span></button>
+ <button type="button" id="cmdPaletteTrigger"><span data-icon="command" aria-hidden="true"></span><span>命令面板</span><kbd>Ctrl+K</kbd></button>
+ <button type="button" id="shortcutsTrigger"><span data-icon="keyboard" aria-hidden="true"></span><span>键盘快捷键</span><kbd>?</kbd></button>
+ <a href="/global"><span data-icon="external" aria-hidden="true"></span><span>全球图表</span></a>
+</div>
 <div id="indicatorMenu" class="workspace-popover" role="region" aria-label="图表指标" hidden></div>
 <div id="timezonePopover" class="tv-tz-popover" hidden>
   <div class="tv-tz-search-wrap"><input id="tzSearch" type="search" class="tv-tz-search" placeholder="搜索城市或时区…" autocomplete="off" aria-label="搜索时区"></div>
@@ -117,7 +119,7 @@
 
 <script src="/static/klinecharts.min.js"></script>
 <script src="/static/icons.js?v=7"></script>
-<script src="/static/app.js?v=34"></script>
+<script src="/static/app.js?v=35"></script>
 <script src="/static/indicators.js?v=4"></script>
 <script src="/static/price_axis_menu.js?v=13"></script>
 <script src="/static/search_compare.js?v=10"></script>

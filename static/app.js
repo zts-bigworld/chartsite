@@ -1478,6 +1478,12 @@
     el.title = text;
     el.textContent = isErr ? text.replace(/^(?:[\d,]+\s*根(?:K线)?|无数据)\s*·\s*/, '') : text;
     el.className = isErr ? 'status err' : 'status';
+    // The bar count stays in the tooltip. Other messages show briefly, then leave the toolbar clean.
+    clearTimeout(setStatus.timer);
+    if (!isErr && !/^[\d,]+\s*根/.test(text)) {
+      el.classList.add('is-fresh');
+      if (!text.startsWith('加载中')) setStatus.timer = setTimeout(() => el.classList.remove('is-fresh'), 4000);
+    }
   }
 
   async function flushPendingDrawingSave() {
@@ -2018,6 +2024,21 @@
     };
     document.addEventListener('click', e => {
       if (!menu.contains(e.target)) menu.hidden = true;
+    });
+    const moreMenu = $('topMoreMenu'), moreTrigger = $('topMoreTrigger');
+    const closeMore = () => { moreMenu.hidden = true; moreTrigger.setAttribute('aria-expanded', 'false'); };
+    moreTrigger.onclick = () => {
+      positionMenu('topMoreMenu', moreTrigger);
+      moreTrigger.setAttribute('aria-expanded', String(!moreMenu.hidden));
+    };
+    // Capture phase: some item handlers stop propagation. Closing is deferred so they can still measure their button.
+    moreMenu.addEventListener('click', e => { if (e.target.closest('button,a')) setTimeout(closeMore); }, true);
+    document.addEventListener('click', e => {
+      if (!moreMenu.contains(e.target) && !moreTrigger.contains(e.target)) closeMore();
+    }, true);
+    document.addEventListener('keydown', e => {
+      if (e.key !== 'Escape' || moreMenu.hidden) return;
+      closeMore(); moreTrigger.focus();
     });
     document.addEventListener('keydown',e => {
       if (e.key === 'Escape') menu.hidden = true;
