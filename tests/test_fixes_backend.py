@@ -11,6 +11,7 @@ def test_subtraction_resolves_exact_yahoo_tickers(monkeypatch):
     name = "30 Day Federal Funds Dec 2026"
     monkeypatch.setattr(db, "get_custom_symbol", lambda symbol: None)
     monkeypatch.setattr(db, "load_custom_symbols", dict)
+    monkeypatch.setattr(universe.zh_names, "enrich_item", lambda item: item)  # Cached translations vary by machine.
     yahoo_rows = [
         {"symbol": "YF:ZQZ27.CBT", "code": "ZQZ27.CBT"},
         {"symbol": f"YF:{ticker}", "code": ticker, "name": name, "label": f"{ticker} {name}"},
