@@ -615,8 +615,8 @@
   ═══════════════════════════════════════════════════════════════════ */
 
   var zenActive = false;
-  var statusKey = 'chartsite.statusDrawer.v1';
-  var statusOpen = { normal: true, zen: false };
+  var statusKey = 'chartsite.statusDrawer.v2';
+  var statusOpen = { normal: false, zen: false };
   try {
     var savedStatus = JSON.parse(localStorage.getItem(statusKey));
     Object.keys(statusOpen).forEach(function (mode) {

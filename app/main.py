@@ -974,14 +974,18 @@ async def quote_websocket(ws: WebSocket) -> None:
         await realtime.hub.unregister(ws)
 
 
+# Pages carry the versioned asset links, so browsers must revalidate them on every visit.
+PAGE_HEADERS = {"Cache-Control": "no-cache"}
+
+
 @app.get("/")
 def index() -> FileResponse:
-    return FileResponse(os.path.join(STATIC_DIR, "index.html"))
+    return FileResponse(os.path.join(STATIC_DIR, "index.html"), headers=PAGE_HEADERS)
 
 
 @app.get("/global")
 def global_chart() -> FileResponse:
-    return FileResponse(os.path.join(STATIC_DIR, "global.html"))
+    return FileResponse(os.path.join(STATIC_DIR, "global.html"), headers=PAGE_HEADERS)
 
 
 app.include_router(research_proxy.router)

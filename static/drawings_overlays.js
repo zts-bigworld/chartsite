@@ -397,7 +397,7 @@
       case 'dot':
       case 'circle': return [{ type: 'circle', attrs: { x: to.x, y: to.y, r: size * (type === 'dot' ? 0.36 : 0.38) }, styles: type === 'dot'
         ? { style: 'fill', color }
-        : { style: 'stroke_fill', color: '#FFFDEA', borderColor: color, borderSize: lineWidth, borderStyle: 'solid' } }];
+        : { style: 'stroke_fill', color: '#FFFEEA', borderColor: color, borderSize: lineWidth, borderStyle: 'solid' } }];
       case 'diamond': return [polygon([point(size * 0.5, 0), point(0, size * 0.5), point(-size * 0.5, 0), point(0, -size * 0.5)])];
       case 'square': return [polygon([point(size * 0.38, size * 0.38), point(-size * 0.38, size * 0.38), point(-size * 0.38, -size * 0.38), point(size * 0.38, -size * 0.38)])];
       case 'star': return [polygon(Array.from({ length: 10 }, (_, i) => {

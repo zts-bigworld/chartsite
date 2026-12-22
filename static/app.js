@@ -474,8 +474,8 @@
     }
     const bars = displayBars();
     chart.applyNewData(bars.slice());
-    // default bar spacing shows only ~170 bars; 3px gives ~370, better for daily review
-    try { chart.setBarSpace(Number.isFinite(prevBarSpace) && prevBarSpace >= 2 && prevBarSpace <= 18 ? prevBarSpace : 3); } catch (e) { /* older build */ }
+    // default bar spacing shows only ~170 bars; 4px gives ~330 and still leaves candles a visible body
+    try { chart.setBarSpace(Number.isFinite(prevBarSpace) && prevBarSpace >= 2 && prevBarSpace <= 18 ? prevBarSpace : 4); } catch (e) { /* older build */ }
     state.barSpaceSymbol = state.symbol;
     state.chart = chart;
     window.ChartSite.indicators?.attach(chart, state.interval, decimals);
@@ -508,7 +508,11 @@
       if (!state.ready || !item) return;
       updateChartHeader(k);
     });
-
+    state.solidCandles = null;
+    const density = () => syncCandleDensity(chart);
+    chart.subscribeAction('onZoom', density);
+    chart.subscribeAction('onVisibleRangeChange', density);
+    density();
   }
 
   function isTransientOverlay(o) {
@@ -1276,7 +1280,8 @@
 
   function updateResearchLink(item) {
     const link = $('researchLink');
-    link.href = item ? '/research/?stock=' + encodeURIComponent(item.symbol) : '/research/';
+    link.href = item ? '/research/?stock=' + encodeURIComponent(item.symbol) : '/research/?tab=stocks';
+    document.querySelector('[data-research-link]').href = link.href;
     link.title = item ? `研报台（Alt+R 查看 ${shortCode(item)} 的研报）` : '研报台';
   }
 
@@ -1888,7 +1893,13 @@
   function updateChartHeader(bar) {
     const item = currentSymbol(); if (!item) return;
     const code = shortCode(item); $('symbolShort').textContent = code;
-    $('chartBadge').textContent = code.slice(0, 2);
+    const badge = $('chartBadge');
+    if (badge.dataset.symbol !== item.symbol) {
+      const mark = window.SymbolIcons.icon(item.symbol);
+      badge.dataset.symbol = item.symbol;
+      badge.classList.toggle('has-icon', Boolean(mark));
+      if (mark) badge.innerHTML = mark; else badge.textContent = window.SymbolIcons.letters(code);
+    }
     $('chartTitle').textContent = code + ' · ' + formatIntervalLabel(state.interval) + ' · ' + item.source;
     if (!bar) updateBottomStamp();
     const k = bar || (state.ready ? (state.customBars || state.bars).at(-1) : null);
@@ -2175,7 +2186,7 @@
     lastLine: true, grid: false, crosshairLine: true, plus: true,
     top: 10, bottom: 8, rightBars: 10, textSize: 13,
     // Tab 4: 画布与水印
-    bgCanvas: '#FFFDEA', watermark: true, watermarkText: '@Trader-D.Aren',
+    bgCanvas: '#FFFEEA', watermark: true, watermarkText: '@Trader-D.Aren',
     watermarkSize: 28, watermarkAlpha: 8, watermarkColor: '#364152', bottomStamp: true,
   };
   let _csSettings = { ...CS_SETTINGS_DEFAULTS };
@@ -2187,25 +2198,44 @@
       if (oldSaved.watermark !== undefined) saved.watermark = oldSaved.watermark;
       if (oldSaved.bottomStamp !== undefined) saved.bottomStamp = oldSaved.bottomStamp;
     }
+    // The former default canvas; colours the user picked are left alone.
+    if (/^#fffdea$/i.test(saved.bgCanvas)) {
+      saved.bgCanvas = CS_SETTINGS_DEFAULTS.bgCanvas;
+      localStorage.setItem(CS_SETTINGS_KEY, JSON.stringify(saved));
+    }
     _csSettings = { ...CS_SETTINGS_DEFAULTS, ...saved };
   } catch (_) {}
+
+  // Below this bar width the fill turns into noise between the borders, so candles go solid.
+  const SOLID_BAR_SPACE = 5;
+  function candleBarStyles(cfg, chart) {
+    const solid = chart.getBarSpace() < SOLID_BAR_SPACE;
+    return {
+      upColor: solid ? cfg.upBorderColor : cfg.upColor, downColor: solid ? cfg.downBorderColor : cfg.downColor,
+      noChangeColor: solid ? cfg.upBorderColor : STYLES.candle.bar.noChangeColor,
+      upBorderColor: cfg.upBorderColor, downBorderColor: cfg.downBorderColor,
+      upWickColor: cfg.upWickColor, downWickColor: cfg.downWickColor,
+    };
+  }
+  function syncCandleDensity(chart) {
+    const solid = chart.getBarSpace() < SOLID_BAR_SPACE;
+    if (state.chart !== chart || state.solidCandles === solid) return;
+    state.solidCandles = solid;
+    chart.setStyles({ candle: { bar: candleBarStyles(window.ChartSite.getChartSettings(), chart) } });
+  }
 
   function saveCSSettings() { try { localStorage.setItem(CS_SETTINGS_KEY, JSON.stringify(_csSettings)); } catch (_) {} }
 
   function applyChartSettings(cfg) {
     if (cfg && typeof cfg === 'object') Object.assign(_csSettings, cfg);
-    const bg = _csSettings.bgCanvas || '#FFFDEA';
+    const bg = _csSettings.bgCanvas || '#FFFEEA';
     document.documentElement.style.setProperty('--bg-canvas', bg);
     const stageEl = document.getElementById('chartStage');
     if (stageEl) stageEl.style.background = bg;
     if (state.chart) {
       state.chart.setStyles({
         candle: {
-          bar: {
-            upColor: _csSettings.upColor, downColor: _csSettings.downColor,
-            upBorderColor: _csSettings.upBorderColor, downBorderColor: _csSettings.downBorderColor,
-            upWickColor: _csSettings.upWickColor, downWickColor: _csSettings.downWickColor,
-          },
+          bar: candleBarStyles(_csSettings, state.chart),
           priceMark: { last: { line: { show: Boolean(_csSettings.lastLineShow) } } },
         },
       });
@@ -2375,7 +2405,7 @@
     },
     // C3a: Period visibility engine & chart settings
     syncOverlayVisibility,
-    applyChartSettings,
+    applyChartSettings, candleBarStyles,
     getChartSettings: () => ({ ..._csSettings }),
     openChartSettings: (tab) => runTopAction('chartSettings', tab),
   };

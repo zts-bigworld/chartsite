@@ -301,3 +301,9 @@ def test_pdf_byte_range_keeps_download_headers(portal):
     assert response.headers["Content-Disposition"] == 'attachment; filename="report.pdf"'
     assert response.headers["X-Content-Type-Options"] == "nosniff"
     assert response.headers["Cache-Control"] == "no-store"
+
+
+@pytest.mark.parametrize("path", ["/", "/global"])
+def test_pages_are_revalidated_on_every_visit(portal, path):
+    with portal(lambda request: httpx.Response(200)) as client:
+        assert client.get(path).headers["Cache-Control"] == "no-cache"

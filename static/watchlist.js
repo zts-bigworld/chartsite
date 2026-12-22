@@ -373,7 +373,9 @@
     section.items.push({symbol});changed(false);notice('已加入「'+list.name+'」');
   }
   function badge(item,large=false) {
-    const text=String(code(item)).replace(/^[^:]+:/,'').replace(/[^a-zA-Z0-9\u3400-\u9fff]/g,'').slice(0,2).toUpperCase();
+    const mark=window.SymbolIcons.icon(item.symbol);
+    if (mark) return `<span class="wl-badge has-icon${large?' wl-badge-large':''}">${mark}</span>`;
+    const text=window.SymbolIcons.letters(code(item));
     let hue=0; for(const c of item.symbol) hue=(hue*31+c.charCodeAt(0))%360;
     return `<span class="wl-badge${large?' wl-badge-large':''}" style="--wl-hue:${hue}">${esc(text)}</span>`;
   }
@@ -492,7 +494,7 @@
       profileHoverIdx = null;
       detail.dataset.profileSymbol = symbol;
       detail.innerHTML = '<div class="wl-detail-heading"></div><div class="wl-detail-quote"></div>' +
-        '<div class="wl-detail-overview"></div><div class="wl-detail-profile"></div>';
+        '<div class="wl-detail-research"></div><div class="wl-detail-overview"></div><div class="wl-detail-profile"></div>';
       const profile = detail.querySelector('.wl-detail-profile');
       profile.dataset.symbol = symbol;
       profile.innerHTML = profileHtml(symbol);
@@ -513,6 +515,7 @@
 
       '<div class="wl-detail-stats"><span>开盘 <b>'+num(q.open,digits)+'</b></span><span>昨收 <b>'+num(q.prevClose,digits)+'</b></span></div>';
     updateDetailBlock(detail.querySelector('.wl-detail-quote'), quoteHtml);
+    renderResearch(symbol);
     renderOverview(symbol);
     if (!profileCache.has(symbol) && symbol) loadSymbolProfile(symbol);
   }
@@ -608,6 +611,39 @@
         return '<div class="'+(Number(pct) === 0 ? '' : tone(pct))+'"><strong>'+signed(pct,true)+'</strong><span>'+key+'</span></div>';
       }).join('')+'</div></section>' : '';
     return stats + card + performance + seasonalityHtml(data.seasonality?.years) + technicalsHtml(data.technicals);
+  }
+
+  /* Latest research for the open symbol, next to its price. */
+  const researchCache = new Map();
+  function researchTitle(title) {
+    return String(title || '').replace(/\s*-\s*\d{6}\s*$/, '').replace(/[（(][^\u3400-\u9fff]{20,}[）)]\s*$/, '').trim();
+  }
+  function renderResearch(symbol) {
+    if (!symbol || symbol.startsWith('FORMULA:')) return;
+    const block = panel.querySelector('.wl-detail-research');
+    const entry = researchCache.get(symbol);
+    if (!entry || entry.expires <= Date.now()) loadResearch(symbol);
+    if (!block || !entry) return;
+    const reports = entry.reports;
+    updateDetailBlock(block, reports.length ? '<section class="wl-overview-module"><h3>研报 <small>'+num(entry.total,0)+' 篇</small></h3>' +
+      reports.map(report => '<a class="wl-report" href="/research/?doc='+encodeURIComponent(report.id)+'"><strong>'+esc(researchTitle(report.title))+'</strong><small>'+
+        esc([report.org_name,report.date,report.rating_raw].filter(Boolean).join(' · '))+'</small></a>').join('') +
+      '<a class="wl-report-more" href="/research/?stock='+encodeURIComponent(symbol)+'">全部研报 ›</a></section>' : '');
+  }
+  async function loadResearch(symbol) {
+    const previous = researchCache.get(symbol) || { reports: [], total: 0 };
+    // Claimed before the request so repeated renders do not send it again.
+    researchCache.set(symbol, { ...previous, expires: Date.now() + 600000 });
+    try {
+      const response = await fetch('/research/api/stocks/' + encodeURIComponent(symbol) + '?limit=4');
+      if (response.ok) {
+        const data = await response.json();
+        researchCache.set(symbol, { reports: data.reports || [], total: data.total_reports || 0, expires: Date.now() + 600000 });
+      } else if (response.status !== 404) throw new Error(response.status);
+    } catch (_) {
+      researchCache.set(symbol, { ...previous, expires: Date.now() + 30000 });
+    }
+    if (currentSymbol() === symbol) renderResearch(symbol);
   }
 
   function renderOverview(symbol) {

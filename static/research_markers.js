@@ -94,9 +94,12 @@
             marker = document.createElement('button');
             marker.type = 'button';
             marker.dataset.dates = key;
-            marker.textContent = '研';
+            const dot = document.createElement('i');
+            const count = groups.reduce((sum, group) => sum + group.reports.length, 0);
+            dot.style.setProperty('--dot', Math.min(14, 5 + Math.sqrt(count) * 2).toFixed(1) + 'px');
+            marker.append(dot);
             marker.title = groups.map(group => group.date).join('、') + ' · ' +
-              groups.reduce((count, group) => count + group.reports.length, 0) + ' 篇研报';
+              count + ' 篇研报';
             marker.setAttribute('aria-label', marker.title);
             marker.setAttribute('aria-expanded', 'false');
             marker.setAttribute('aria-controls', popover.id);

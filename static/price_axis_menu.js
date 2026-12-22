@@ -19,7 +19,7 @@
     lastLine: true, grid: false, crosshairLine: true, plus: true,
     top: 10, bottom: 8, rightBars: 10, textSize: 13,
     // Tab 4: 画布与水印
-    bgCanvas: '#FFFDEA', watermark: true, watermarkText: '@Trader-D.Aren',
+    bgCanvas: '#FFFEEA', watermark: true, watermarkText: '@Trader-D.Aren',
     watermarkSize: 28, watermarkAlpha: 8, watermarkColor: '#364152', bottomStamp: true,
   };
   let settings = { ...DEFAULTS };
@@ -117,7 +117,7 @@
     }
   }
   function applyCanvas() {
-    const bg = settings.bgCanvas || '#FFFDEA';
+    const bg = settings.bgCanvas || '#FFFEEA';
     document.documentElement.style.setProperty('--bg-canvas', bg);
     const stageEl = document.getElementById('chartStage');
     if (stageEl) stageEl.style.background = bg;
@@ -125,11 +125,7 @@
   function applyKLine() {
     if (!chart) return;
     chart.setStyles({ candle: {
-      bar: {
-        upColor: settings.upColor, downColor: settings.downColor,
-        upBorderColor: settings.upBorderColor, downBorderColor: settings.downBorderColor,
-        upWickColor: settings.upWickColor, downWickColor: settings.downWickColor,
-      },
+      bar: CS.candleBarStyles(settings, chart),
       priceMark: { last: { line: { show: Boolean(settings.lastLineShow) } } },
     } });
   }
@@ -399,7 +395,7 @@
     const pCanvas = getPanel('canvas');
     heading(pCanvas,'画布背景色');
     const bgPresets = document.createElement('div'); bgPresets.className='tv-cs-bg-presets';
-    const BG_OPTS = [['#FFFDEA','经典暖米'],['#FFFFFF','纯白'],['#F5F6FA','清爽灰白']];
+    const BG_OPTS = [['#FFFEEA','经典暖米'],['#FFFFFF','纯白'],['#F5F6FA','清爽灰白']];
     let bgColorInput;
     BG_OPTS.forEach(([bg, lbl])=>{
       const btn=document.createElement('button'); btn.type='button'; btn.className='tv-cs-bg-btn'; btn.title=lbl;
@@ -416,7 +412,7 @@
     // Custom color input
     const bgCustomRow = document.createElement('label'); bgCustomRow.className='tv-cs-row';
     bgCustomRow.innerHTML='<span class="tv-cs-label">自定义</span>';
-    bgColorInput = document.createElement('input'); bgColorInput.type='color'; bgColorInput.className='tv-cs-color'; bgColorInput.value=draft.bgCanvas||'#FFFDEA';
+    bgColorInput = document.createElement('input'); bgColorInput.type='color'; bgColorInput.className='tv-cs-color'; bgColorInput.value=draft.bgCanvas||'#FFFEEA';
     bgColorInput.addEventListener('input',()=>{
       draft.bgCanvas=bgColorInput.value;
       bgPresets.querySelectorAll('.tv-cs-bg-btn').forEach(b=>b.classList.remove('active'));

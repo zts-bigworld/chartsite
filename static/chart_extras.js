@@ -155,7 +155,7 @@
       var ctx = oc.getContext('2d');
       ctx.scale(dpr, dpr);
       var cfg = CS.getChartSettings();
-      ctx.fillStyle = cfg.bgCanvas || '#FFFDEA';
+      ctx.fillStyle = cfg.bgCanvas || '#FFFEEA';
       ctx.fillRect(0, 0, W, H);
       var canvases = Array.prototype.slice.call(chartEl.querySelectorAll('canvas'));
       canvases.forEach(function(c) {
