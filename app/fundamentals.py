@@ -18,7 +18,7 @@ from html.parser import HTMLParser
 
 import requests
 
-from . import db, history, news, screener, universe
+from . import alphapilot_fundamentals, db, history, news, screener, universe
 from .preset_groups import _builtin_group, _normalize_items, get_preset_instrument
 
 log = logging.getLogger(__name__)
@@ -590,7 +590,10 @@ def _infer_market(symbol: str) -> str:
 
 
 def _fetch_stock_profile(symbol: str, inst: dict | None, market: str) -> dict:
-    currency_fallback = "CNY" if market == "cn" else "USD"
+    ap = alphapilot_fundamentals.get_stock_profile(symbol, market)
+    if ap is not None:
+        return ap
+    currency_fallback = "CNY" if market == "cn" else ("HKD" if market == "hk" else "USD")
     tv_candidates = _to_tv_candidates(symbol, inst)
     if not tv_candidates:
         return {

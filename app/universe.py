@@ -15,7 +15,7 @@ from tempfile import NamedTemporaryFile
 
 import requests
 
-from . import db, zh_names
+from . import crypto_us, db, zh_names
 from .config import WATCHLIST, display_name, intervals_for
 from .providers import YAHOO_HEADERS, get_secret, search_yahoo_remote, twelvedata_get
 
@@ -66,7 +66,7 @@ FIXED = {
         w["symbol"],
         display_name(w),
         w["market"],
-        "Binance" if w["market"] == "crypto" else "BaoStock",
+        ("Kraken" if crypto_us.enabled() else "Binance") if w["market"] == "crypto" else "BaoStock",
         intervals_for(w["market"]),
     )
     for w in WATCHLIST
@@ -919,8 +919,13 @@ def _catalog_stamp():
 @lru_cache(maxsize=1)
 def _instruments(stamp):
     out = {item["symbol"]: item for item in STATIC}
-    for group in _read_catalog(stamp).values():
-        for raw_item in group:
+    use_kraken = crypto_us.enabled()
+    kraken_groups = {"kraken", "kraken_perp"}
+    groups = _read_catalog(stamp)
+    for name in sorted(groups, key=lambda name: name in kraken_groups):
+        if name in kraken_groups and not use_kraken:
+            continue
+        for raw_item in groups[name]:
             if raw_item.get("chart") == "line":
                 continue
             item = dict(raw_item)
@@ -931,7 +936,8 @@ def _instruments(stamp):
             out[item["symbol"]] = item
     # Keep bilingual curated names & watchlist overrides authoritative
     out.update({item["symbol"]: item for item in CURATED})
-    out.update(FIXED)
+    out.update({symbol: {**item, "source": "Kraken" if use_kraken else "Binance"}
+                if item["market"] == "crypto" else item for symbol, item in FIXED.items()})
     return out
 
 
@@ -1095,12 +1101,14 @@ def refresh_catalog(global_only: bool = False):
         "americas_mx": americas_mx_symbols,
     }
     base_sources = {
-        "binance": binance_symbols,
-        "binance_perp": lambda: binance_symbols(futures=True),
         "twse": taiwan_symbols,
         "tpex": lambda: taiwan_symbols(tpex=True),
         "baostock": china_symbols,
     }
+    if crypto_us.enabled():
+        base_sources.update(kraken=crypto_us.spot_catalog, kraken_perp=crypto_us.futures_catalog)
+    else:
+        base_sources.update(binance=binance_symbols, binance_perp=lambda: binance_symbols(futures=True))
     sources = global_sources if global_only else {**base_sources, **global_sources}
     groups = dict(_groups())
     errors = False

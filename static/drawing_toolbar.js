@@ -51,7 +51,7 @@
     isZoomed: false,
     favTools: sanitizeFavs(readStored(FAV_TOOLS_KEY, D.DEFAULT_FAV_TOOLS)),
     favShow: readStored(FAV_SHOW_KEY, true) !== false,
-    favCollapsed: readStored(FAV_COLLAPSED_KEY, false) === true,
+    favCollapsed: readStored(FAV_COLLAPSED_KEY, true) === true,
     favPos: readStored(FAV_POS_KEY, null),
     groupActive: readStored(GROUP_ACTIVE_KEY, {}),
     flyoutOpen: null, // group id | 'cursor' | 'trash' | null
@@ -456,7 +456,16 @@
       if (inst.name === 'horizontalStraightLine' || inst.name === 'horizontalRayLine' || inst.name === 'priceLine') d = Math.abs(pt.y - px[0].y);
       else if (inst.name === 'verticalStraightLine') d = Math.abs(pt.x - px[0].x);
       else if (inst.name === 'tvCrossLine') d = Math.min(Math.abs(pt.y - px[0].y), Math.abs(pt.x - px[0].x));
-      else {
+      else if (BOX_LIKE.has(inst.name) && px.length >= 2) {
+        const xs = px.map(c => c.x), ys = px.map(c => c.y);
+        const left = Math.min(...xs), right = Math.max(...xs);
+        const top = Math.min(...ys), bottom = Math.max(...ys);
+        const topLeft = { x: left, y: top }, topRight = { x: right, y: top };
+        const bottomLeft = { x: left, y: bottom }, bottomRight = { x: right, y: bottom };
+        d = Math.min(segDist(pt, topLeft, topRight), segDist(pt, topRight, bottomRight),
+          segDist(pt, bottomRight, bottomLeft), segDist(pt, bottomLeft, topLeft));
+        if (pt.x >= left && pt.x <= right && pt.y >= top && pt.y <= bottom) d = Math.min(d, 7.5);
+      } else {
         for (const c of px) d = Math.min(d, Math.hypot(pt.x - c.x, pt.y - c.y));
         for (let i = 1; i < px.length; i++) d = Math.min(d, segDist(pt, px[i - 1], px[i]));
         if (LINE_LIKE_INFINITE.has(inst.name) && px.length >= 2) {
@@ -464,11 +473,6 @@
           const b = px[1];
           const len = Math.hypot(b.x - a.x, b.y - a.y);
           if (len > 0) d = Math.min(d, Math.abs((b.y - a.y) * pt.x - (b.x - a.x) * pt.y + b.x * a.y - b.y * a.x) / len);
-        }
-        if (BOX_LIKE.has(inst.name) && px.length >= 2) {
-          const xs = px.map((c) => c.x);
-          const ys = px.map((c) => c.y);
-          if (pt.x >= Math.min(...xs) && pt.x <= Math.max(...xs) && pt.y >= Math.min(...ys) && pt.y <= Math.max(...ys)) d = 0;
         }
       }
       const limit = CARD_LIKE.has(inst.name) ? 26 : 8;
@@ -1215,12 +1219,13 @@
     favBarEl.style.left = '8px';
     const bw = favBarEl.offsetWidth || 320;
     const bh = favBarEl.offsetHeight || 36;
-    const maxL = Math.max(8, sw - bw - 76);
+    const main = CS.getChart()?.getDom('candle_pane', 'main')?.getBoundingClientRect();
+    const minL = main?.width ? main.left - chartStageEl.getBoundingClientRect().left + 8 : 8;
+    const maxL = Math.max(minL, minL + (main?.width || sw) - bw - 16);
     const maxT = Math.max(6, sh - bh - 44);
-    const defLeft = Math.max(14, Math.min(maxL, sw - bw - 90));
-    const header = document.getElementById('chartHeaderOverlay');
-    const defTop = Math.max(86, header ? header.offsetTop + header.offsetHeight + 10 : 86);
-    const left = Math.max(8, Math.min(maxL, ui.favPos?.left ?? defLeft));
+    const defLeft = maxL - 14;
+    const defTop = maxT;
+    const left = Math.max(minL, Math.min(maxL, ui.favPos?.left ?? defLeft));
     const top = Math.max(6, Math.min(maxT, ui.favPos?.top ?? defTop));
     favBarEl.style.left = `${left}px`;
     favBarEl.style.top = `${top}px`;
@@ -2016,6 +2021,7 @@
       getState: () => ({ activeTool: ui.activeTool, cursorTool: ui.cursorTool, longPress: ui.longPress, inProgressId: ui.inProgressId, flyoutOpen: ui.flyoutOpen }),
     };
 
+    CS.clampFavPosition = clampFavPosition;
     const favPositionObserver = new ResizeObserver(clampFavPosition);
     favPositionObserver.observe(chartStageEl);
     const headerOverlay = document.getElementById('chartHeaderOverlay');
@@ -2141,8 +2147,8 @@
       window.ChartSiteDrawingSettings?.open(overlay.id);
     });
 
-    CS.onEvent('overlaySelected', ({ overlay } = {}) => {
-      if (ui.cursorTool === 'eraser' && overlay?.id) {
+    CS.onEvent('overlaySelected', ({ overlay, programmatic } = {}) => {
+      if (ui.cursorTool === 'eraser' && overlay?.id && !programmatic) {
         ui.eraseHandledAt = performance.now();
         const id = overlay.id;
         setTimeout(() => eraseOverlay(id), 0);

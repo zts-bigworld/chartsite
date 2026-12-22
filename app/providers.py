@@ -613,7 +613,8 @@ def search_yahoo_remote(query: str, count: int = 12) -> list[dict]:
             for row in quotes:
                 sym = (row.get("symbol") or "").strip()
                 qtype = (row.get("quoteType") or "").upper()
-                if not sym or qtype not in {"EQUITY", "ETF", "FUTURE", "INDEX", "CURRENCY"}:
+                exact_crypto = qtype == "CRYPTOCURRENCY" and sym.upper() == q_clean.upper()
+                if not sym or (qtype not in {"EQUITY", "ETF", "FUTURE", "INDEX", "CURRENCY"} and not exact_crypto):
                     continue
                 if not re.fullmatch(r"[A-Za-z0-9._^=-]{1,20}", sym):
                     continue

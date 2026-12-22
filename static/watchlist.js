@@ -18,6 +18,14 @@
   let previousDetailHeight = DETAIL_DEFAULT;
   const WL_DETAIL_HEIGHT_KEY = 'chartsite.wlDetailHeight.v1';
   const WL_WIDTH_KEY = 'chartsite.wlWidth.v1';
+  const WL_COL_WIDTHS_KEY = 'chartsite.wlColWidths.v1';
+  const COLUMNS = [
+    ['symbol', 'symbol', '商品', 64],
+    ['price', 'price', '最新价', 56],
+    ['change', 'change', '涨跌', 48],
+    ['pct', 'changePct', '涨跌%', 48],
+  ];
+  let columnWidths, scrollSizeObserver;
   let profileCache = new Map(), profileFilter = '', profileChartMode = 'quarters', profileHoverIdx = null;
   let detailHeight = (() => { try { const v = Number(localStorage.getItem(WL_DETAIL_HEIGHT_KEY)); return v >= 38 && v <= 2400 ? v : DETAIL_DEFAULT; } catch(_) { return DETAIL_DEFAULT; } })();
   function saveDetailHeight(h) { try { localStorage.setItem(WL_DETAIL_HEIGHT_KEY, h); } catch(_) {} }
@@ -377,9 +385,40 @@
       <span class="wl-value">${num(q.price,digits)}</span><span class="wl-value wl-col-change ${tone(q.change)}">${signed(q.change,false,digits)}</span><span class="wl-value ${tone(q.changePct)}">${signed(q.changePct,true)}</span>
       ${preset?'':`<button class="wl-remove" data-action="remove" title="移除品种" aria-label="移除 ${esc(code(meta))}">${svg('close')}</button>`}</div>`;
   }
+
+  function renderColumns() {
+    return COLUMNS.map(([col, key, label]) => `<div class="wl-column" data-col="${col}">
+      <button data-sort="${key}" aria-label="${label}：${sort.key===key&&sort.dir?(sort.dir===1?'升序':'降序'):'默认顺序'}，点击切换排序">${label}${sort.key===key&&sort.dir?svg(sort.dir===1?'up':'down'):''}</button>
+      ${col === 'pct' ? '' : `<span class="wl-col-resizer" data-col-resize="${col}" title="拖动调整列宽；双击重置"></span>`}</div>`).join('');
+  }
+
+  function applyColumnWidths(widths) {
+    columnWidths = widths;
+    for (const [key] of COLUMNS) {
+      if (widths) panel.style.setProperty('--wl-col-' + key, widths[key] + 'px');
+      else panel.style.removeProperty('--wl-col-' + key);
+    }
+    if (widths) {
+      const total = COLUMNS.reduce((sum, [key]) => sum + widths[key], 0);
+      panel.style.setProperty('--wl-row-min-w', `calc(${total}px + var(--wl-row-padding) + var(--wl-col-gaps))`);
+    } else panel.style.removeProperty('--wl-row-min-w');
+  }
+
+  function revealPresetElement(scroll, element) {
+    const bounds = scroll.getBoundingClientRect(), rect = element.getBoundingClientRect();
+    const top = bounds.top + (element.matches('.wl-row') ? scroll.querySelector('.wl-columns').offsetHeight : 0);
+    if (rect.top < top) scroll.scrollTop += rect.top - top;
+    else if (rect.bottom > bounds.bottom) scroll.scrollTop += rect.bottom - bounds.bottom;
+  }
+  function syncColumnScrollSize(scroll) {
+    panel.style.setProperty('--wl-scrollbar-w', (scroll.offsetWidth - scroll.clientWidth) + 'px');
+    panel.querySelector('.wl-columns').scrollLeft = scroll.scrollLeft;
+  }
+
   function render(keepPopup=false) {
     if(!model) return;
-    const list=active(), scroll=panel.querySelector('.wl-scroll')?.scrollTop || 0;
+    const list=active(), previousScroll=panel.querySelector('.wl-scroll');
+    const scrollTop = previousScroll?.scrollTop || 0, scrollLeft = previousScroll?.scrollLeft || 0;
     const previousDetail = panel.querySelector('.wl-detail');
     const detailScroll = previousDetail?.scrollTop || 0;
     const etfScroll = previousDetail?.querySelector('.wl-etf-list')?.scrollTop || 0;
@@ -389,11 +428,11 @@
     if(!keepPopup) closePopup();
     panel.innerHTML=`<div class="wl-list-area"><div class="wl-toolbar"><button class="wl-list-picker" data-action="lists" title="切换观察清单" aria-expanded="false"><span>${esc(list.name)}</span>${svg('down')}</button><button class="wl-icon" data-action="add" title="添加品种" aria-label="添加品种">${svg('plus')}</button><button class="wl-icon" data-action="group" title="添加分组" aria-label="添加分组">${svg('group')}</button><button class="wl-icon" data-action="menu" title="清单菜单" aria-label="清单菜单">${svg('more')}</button><button class="wl-icon wl-mobile-close" data-action="closeDrawer" title="关闭观察清单" aria-label="关闭观察清单">${svg('close')}</button></div>
       <div class="wl-mode-tabs" role="tablist" aria-label="清单视图"><button role="tab" data-mode="self" aria-selected="${view.mode==='self'}" class="${view.mode==='self'?'active':''}">自选清单</button><button role="tab" data-mode="preset" aria-selected="${view.mode==='preset'}" class="${view.mode==='preset'?'active':''}">常见分组</button></div>
-      ${view.mode==='preset'?presetControls():''}
+      ${view.mode==='preset'?`<div class="wl-scroll wl-preset-scroll">${presetControls()}`:''}
       <div class="wl-notice" role="status" ${presetNoticeText?'':'hidden'}>${esc(presetNoticeText)}</div>
       ${filter&&view.mode==='self'?`<button class="wl-filter-active" data-action="filter">彩旗筛选：${esc({red:'红色',orange:'橙色',green:'绿色',blue:'蓝色',purple:'紫色',none:'无彩旗'}[filter])}<span>清除</span></button>`:''}
-      <div class="wl-columns">${[['symbol','商品'],['price','最新价'],['change','涨跌'],['changePct','涨跌%']].map(([key,label])=>`<button class="${key==='change'?'wl-col-change':''}" data-sort="${key}" aria-label="${label}：${sort.key===key&&sort.dir?(sort.dir===1?'升序':'降序'):'默认顺序'}，点击切换排序">${label}${sort.key===key&&sort.dir?svg(sort.dir===1?'up':'down'):''}</button>`).join('')}</div>
-      <div class="wl-scroll">${list.sections.map(section=>`<section class="wl-section" data-section="${esc(section.id)}"><div class="wl-section-head"><button class="wl-section-toggle" data-action="collapse" aria-expanded="${!section.collapsed}">${svg(section.collapsed?'right':'down')}<span>${esc(section.name)}</span><small>${section.items.length}</small></button><button class="wl-section-more" data-action="sectionMenu" title="分组菜单" aria-label="${esc(section.name)}分组菜单">${svg('more')}</button></div>${section.collapsed?'':visibleItems(section).map(item=>row(item,section)).join('')}${!section.collapsed&&!section.items.length?'<div class="wl-empty-group">拖入品种或点击上方添加</div>':''}</section>`).join('')}${!list.sections.length?'<div class="wl-empty">清单还没有分组<button data-action="group">添加分组</button></div>':''}</div>
+      <div class="wl-columns"><div class="wl-column-grid">${renderColumns()}</div></div>
+      ${view.mode==='preset'?`<div class="wl-preset-rows">${presetRows()}</div></div>`:`<div class="wl-scroll">${list.sections.map(section=>`<section class="wl-section" data-section="${esc(section.id)}"><div class="wl-section-head"><button class="wl-section-toggle" data-action="collapse" aria-expanded="${!section.collapsed}">${svg(section.collapsed?'right':'down')}<span>${esc(section.name)}</span><small>${section.items.length}</small></button><button class="wl-section-more" data-action="sectionMenu" title="分组菜单" aria-label="${esc(section.name)}分组菜单">${svg('more')}</button></div>${section.collapsed?'':visibleItems(section).map(item=>row(item,section)).join('')}${!section.collapsed&&!section.items.length?'<div class="wl-empty-group">拖入品种或点击上方添加</div>':''}</section>`).join('')}${!list.sections.length?'<div class="wl-empty">清单还没有分组<button data-action="group">添加分组</button></div>':''}</div>`}
       </div><div class="wl-detail-resizer" role="separator" aria-orientation="horizontal" tabindex="0" title="上下拖动调整详情面板高度"><div class="wl-detail-resizer-bar"><div class="wl-detail-resizer-handle"></div></div><button class="wl-detail-resizer-toggle" type="button" title="折叠/展开详情" aria-label="折叠/展开详情面板">${window.ChartSiteIcons ? window.ChartSiteIcons.svg(detailHeight <= 52 ? 'chevronUp' : 'chevronDown', 13) : (detailHeight <= 52 ? '↑' : '↓')}</button></div>
       <div class="wl-detail${detailHeight <= 52 ? ' wl-detail-compact' : ''}" style="height:${detailHeight}px"></div>`;
     if (previousDetail) panel.querySelector('.wl-detail').replaceWith(previousDetail);
@@ -403,9 +442,19 @@
     const etfList = detail.querySelector('.wl-etf-list');
     if (etfList) etfList.scrollTop = etfScroll;
     if (wlResizerEl) panel.prepend(wlResizerEl);
-    if(view.mode==='preset')panel.querySelector('.wl-scroll').innerHTML=presetRows();
-    panel.querySelector('.wl-scroll').scrollTop=scroll;
-    panel.querySelector('.wl-preset-groups .active')?.scrollIntoView({block:'nearest',inline:'nearest'});
+    const scroll = panel.querySelector('.wl-scroll');
+    const activeGroup = scroll.querySelector('.wl-preset-groups .active');
+    const previousGroup = previousScroll?.querySelector('.wl-preset-groups .active');
+    if (previousScroll?.matches('.wl-preset-scroll') === (view.mode === 'preset')) {
+      scroll.scrollTop = scrollTop;
+      scroll.scrollLeft = scrollLeft;
+    }
+    syncColumnScrollSize(scroll);
+    scrollSizeObserver.disconnect();
+    scrollSizeObserver.observe(scroll);
+    if (activeGroup && activeGroup.dataset.group !== previousGroup?.dataset.group) {
+      revealPresetElement(scroll, activeGroup);
+    }
     renderDetail();
     // Wire scroll listener for sticky heading cue
     const detailEl = panel.querySelector('.wl-detail');
@@ -809,7 +858,7 @@
     const bounds = scroll.getBoundingClientRect();
     const firstRow = rows[0].getBoundingClientRect();
     if (!firstRow.height) return [main].filter(Boolean);
-    const first = Math.max(0, Math.floor((bounds.top - firstRow.top) / firstRow.height));
+    const first = Math.max(0, Math.floor((bounds.top + scroll.querySelector('.wl-columns').offsetHeight - firstRow.top) / firstRow.height));
     const last = Math.min(rows.length, Math.ceil((bounds.top + scroll.clientHeight - firstRow.top) / firstRow.height));
     const begin = Math.max(0, first - 8), end = Math.min(last + 8, begin + 36, rows.length);
     const ids = [main];
@@ -847,7 +896,7 @@
       if (!rows.length || (items.length === rows.length && items.every((item, i) => item.symbol === rows[i].dataset.symbol))) return;
       const focusedRow = focus?.closest('.wl-preset-row');
       quoteSortScrollUntil = performance.now() + 100;
-      scroll.innerHTML = presetRows();
+      scroll.querySelector('.wl-preset-rows').innerHTML = presetRows();
       if (focusedRow && rows.includes(focusedRow)) {
         const replacement = Array.from(scroll.querySelectorAll('.wl-preset-row'))
           .find(el => el.dataset.symbol === focusedRow.dataset.symbol);
@@ -903,6 +952,11 @@
     if (anchor.classList.contains('wl-list-picker')) anchor.setAttribute('aria-expanded', 'true');
     return popup;
   }
+  function positionMenu(el, anchor) {
+    const bounds = anchor.getBoundingClientRect();
+    el.style.top = Math.min(bounds.bottom + 4, Math.max(8, innerHeight - el.offsetHeight - 8)) + 'px';
+    el.style.left = Math.min(Math.max(8, bounds.right - el.offsetWidth), innerWidth - el.offsetWidth - 8) + 'px';
+  }
   function menu(anchor, entries) {
     const el = showPopup(anchor);
     el.setAttribute('aria-label', anchor.title || anchor.getAttribute('aria-label') || '观察清单菜单');
@@ -925,9 +979,7 @@
         }
         el.append(item);
       }
-      const bounds = anchor.getBoundingClientRect();
-      el.style.top = Math.min(bounds.bottom + 4, Math.max(8, innerHeight - el.offsetHeight - 8)) + 'px';
-      el.style.left = Math.min(Math.max(8, bounds.right - el.offsetWidth), innerWidth - el.offsetWidth - 8) + 'px';
+      positionMenu(el, anchor);
       if (focused != null) el.querySelector('[data-entry="' + focused + '"]')?.focus();
     }
     el.onclick = event => {
@@ -1530,11 +1582,13 @@
   function onPanelWheel(event) {
     event.stopPropagation();
     if (event.ctrlKey) return;
+    if (event.target.closest('.wl-columns,.wl-scroll') &&
+        (Math.abs(event.deltaX) > Math.abs(event.deltaY) || event.shiftKey)) return;
     const dy = event.deltaY * (event.deltaMode === 1 ? 28 : event.deltaMode === 2 ? panel.clientHeight * 0.85 : 1);
     if (!dy) return;
     const canScroll = el => el && el.scrollHeight - el.clientHeight > 1 &&
       (dy < 0 ? el.scrollTop > 0 : el.scrollTop < el.scrollHeight - el.clientHeight - 1);
-    const target = event.target.closest('.wl-etf-list,.wl-preset-groups,.wl-preset-categories,.wl-detail,.wl-scroll');
+    const target = event.target.closest('.wl-etf-list,.wl-detail,.wl-scroll');
     if (canScroll(target)) return;
     const fallback = event.target.closest('.wl-detail,.wl-detail-resizer')
       ? panel.querySelector('.wl-detail')
@@ -1543,11 +1597,86 @@
     if (canScroll(fallback)) fallback.scrollTop += dy;
   }
 
+  function bindColumnControls() {
+    try {
+      const saved = JSON.parse(localStorage.getItem(WL_COL_WIDTHS_KEY));
+      if (saved && COLUMNS.every(([key]) => Number.isFinite(saved[key]) && saved[key] > 0)) {
+        applyColumnWidths(saved);
+      }
+    } catch (_) {}
+    scrollSizeObserver = new ResizeObserver(([entry]) => {
+      if (entry.target.isConnected) syncColumnScrollSize(entry.target);
+    });
+
+    let activeDrag, suppressClick = false;
+    panel.addEventListener('click', ev => {
+      if (!suppressClick || ev.detail === 0 || !ev.target.closest('.wl-columns')) return;
+      ev.preventDefault();
+      ev.stopImmediatePropagation();
+      suppressClick = false;
+    }, true);
+    panel.addEventListener('dblclick', ev => {
+      if (!ev.target.closest('.wl-col-resizer')) return;
+      applyColumnWidths(null);
+      try { localStorage.removeItem(WL_COL_WIDTHS_KEY); } catch (_) {}
+    });
+    panel.addEventListener('pointerdown', ev => {
+      if (activeDrag || ev.button !== 0 || !ev.isPrimary) return;
+      suppressClick = false;
+      const header = ev.target.closest('.wl-columns');
+      if (!header) return;
+      const handle = ev.target.closest('.wl-col-resizer');
+      const key = handle?.dataset.colResize;
+      const scroll = panel.querySelector('.wl-scroll');
+      const startX = ev.clientX, startScrollLeft = header.scrollLeft;
+      const widths = handle ? Object.fromEntries([...header.querySelectorAll('[data-col]')]
+        .map(el => [el.dataset.col, Math.round(el.getBoundingClientRect().width)])) : null;
+      const min = COLUMNS.find(([col]) => col === key)?.[3];
+      const events = new AbortController(), { signal } = events;
+      const target = handle || header, className = handle ? 'is-dragging' : 'is-sliding';
+      let moved = false;
+      activeDrag = events;
+      const finish = () => {
+        events.abort();
+        activeDrag = null;
+        target.classList.remove(className);
+        if (target.hasPointerCapture(ev.pointerId)) target.releasePointerCapture(ev.pointerId);
+        if (moved && handle) {
+          try { localStorage.setItem(WL_COL_WIDTHS_KEY, JSON.stringify(columnWidths)); } catch (_) {}
+        }
+      };
+      window.addEventListener('pointermove', move => {
+        if (move.pointerId !== ev.pointerId) return;
+        if (!header.isConnected) { finish(); return; }
+        const dx = move.clientX - startX;
+        if (!moved) {
+          if (Math.abs(dx) <= (handle ? 0 : 5)) return;
+          moved = true;
+          suppressClick = true;
+          target.classList.add(className);
+          target.setPointerCapture(ev.pointerId);
+        }
+        move.preventDefault();
+        if (handle) {
+          applyColumnWidths({ ...widths, [key]: Math.max(min, widths[key] + dx) });
+        } else {
+          header.scrollLeft = startScrollLeft - dx;
+          scroll.scrollLeft = header.scrollLeft;
+        }
+      }, { signal, passive: false });
+      const stop = event => { if (event.pointerId === ev.pointerId) finish(); };
+      window.addEventListener('pointerup', stop, { signal });
+      window.addEventListener('pointercancel', stop, { signal });
+      window.addEventListener('blur', finish, { signal });
+    });
+  }
+
   function bind() {
     C=window.ChartSite;panel=document.getElementById('watchlistPanel');if(!C||!panel)return;
     syncCatalog();
     C.getWatchlistSymbols=symbols;
     panel.classList.add('wl-panel');panel.innerHTML='<div class="wl-load-error">正在加载观察清单</div>';
+    bindColumnControls();
     panel.addEventListener('click',handleClick);
     panel.addEventListener('dblclick', event => {
       if (event.target.closest('.wl-preset-inline-rename')) return;
@@ -1562,9 +1691,21 @@
     panel.addEventListener('wheel', onPanelWheel, { passive: false });
     panel.addEventListener('scroll', ev => {
       const scroll = ev.target;
-      if (!scroll.matches('.wl-scroll') || performance.now() < quoteSortScrollUntil) return;
-      if (scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight <= 240) loadMorePreset(scroll);
-      scheduleQuotes();
+      if (scroll.matches('.wl-columns')) {
+        panel.querySelector('.wl-scroll').scrollLeft = scroll.scrollLeft;
+        return;
+      }
+      if (!scroll.matches('.wl-scroll')) return;
+      panel.querySelector('.wl-columns').scrollLeft = scroll.scrollLeft;
+      if (popup && scroll.matches('.wl-preset-scroll') && scroll.contains(popupAnchor)) {
+        const anchor = popupAnchor.getBoundingClientRect(), bounds = scroll.getBoundingClientRect();
+        if (anchor.bottom <= bounds.top || anchor.top >= bounds.bottom) closePopup();
+        else positionMenu(popup, popupAnchor);
+      }
+      if (scroll.matches('.wl-preset-scroll') && scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight <= 240) {
+        loadMorePreset(scroll);
+      }
+      if (performance.now() >= quoteSortScrollUntil) scheduleQuotes();
     }, true);
     panel.addEventListener('input',ev=>{
 
@@ -1581,7 +1722,10 @@
       }
       if(!ev.target.matches('.wl-preset-search input'))return;
       view.search=ev.target.value;presetRenderLimit=PRESET_RENDER_BATCH;saveView();
-      const scroll=panel.querySelector('.wl-scroll');scroll.innerHTML=presetRows();scroll.scrollTop=0;scheduleQuotes();
+      const scroll = panel.querySelector('.wl-preset-scroll');
+      scroll.querySelector('.wl-preset-rows').innerHTML = presetRows();
+      revealPresetElement(scroll, ev.target);
+      scheduleQuotes();
     });
     panel.addEventListener('contextmenu', ev => {
       const btn = ev.target.closest('.wl-preset-groups [data-group]');
@@ -1600,14 +1744,25 @@
       if(ev.key==='Escape'){closePopup(true);return;}
       if(!ready||popup||ev.defaultPrevented||ev.ctrlKey||ev.metaKey||ev.altKey||!['ArrowUp','ArrowDown'].includes(ev.key)||document.querySelector('dialog[open]')||Array.from(document.querySelectorAll('.symbol-search-modal,[role="dialog"],#intervalPopover,.workspace-popover')).some(el=>el.getClientRects().length)||ev.target.closest('input,textarea,select,[contenteditable="true"]'))return;
       const items=displayItems();
-      if(!items.length)return;ev.preventDefault();const index=items.findIndex(item=>canonicalSymbol(item.symbol)===currentSymbol()),next=index<0?0:Math.max(0,Math.min(items.length-1,index+(ev.key==='ArrowDown'?1:-1)));C.chooseSymbol(items[next].symbol);
+      if(!items.length)return;ev.preventDefault();const index=items.findIndex(item=>canonicalSymbol(item.symbol)===currentSymbol()),next=index<0?0:Math.max(0,Math.min(items.length-1,index+(ev.key==='ArrowDown'?1:-1)));
+      if (view.mode === 'preset' && next >= presetRenderLimit) {
+        presetRenderLimit = Math.ceil((next + 1) / PRESET_RENDER_BATCH) * PRESET_RENDER_BATCH;
+        const rows = panel.querySelector('.wl-preset-rows');
+        const focused = rows.contains(document.activeElement);
+        rows.innerHTML = presetRows();
+        if (focused) rows.children[next]?.focus({ preventScroll: true });
+      }
+      C.chooseSymbol(items[next].symbol);
     });
     C.onEvent('catalogLoaded',event=>{syncCatalog(event?.symbols);if(!ready)load();else render();});
     C.onEvent('symbolChanged',()=>{if(ready){
       const item=C.getCurrentSymbol?.();if(item)catalog.set(item.symbol,item);
       const focused=!!document.activeElement?.closest('.wl-row');
       for(const row of panel.querySelectorAll('.wl-row')){const selected=canonicalSymbol(row.dataset.symbol)===currentSymbol();row.classList.toggle('wl-selected',selected);row.setAttribute('aria-current',String(selected));}
-      const selected=panel.querySelector('.wl-selected');selected?.scrollIntoView({block:'nearest'});if(focused)selected?.focus({preventScroll:true});renderDetail();refreshQuotes(false);
+      const selected=panel.querySelector('.wl-selected');
+      if (selected && view.mode === 'preset') revealPresetElement(panel.querySelector('.wl-scroll'), selected);
+      else selected?.scrollIntoView({block:'nearest'});
+      if(focused)selected?.focus({preventScroll:true});renderDetail();refreshQuotes(false);
     }});
     C.onEvent('barsLoaded',renderDetail);
     C.onEvent('realtimeQuotes', items => {
@@ -1674,38 +1829,58 @@
       saveDetailHeight(detailHeight);
     });
 
-    // Panel width left-edge resizer (C1)
+    // Panel width left-edge resizer
     const initWlResizer = () => {
-      const savedW = (() => { try { const v = Number(localStorage.getItem(WL_WIDTH_KEY)); return v >= 260 && v <= 480 ? v : null; } catch(_) { return null; } })();
-      if (savedW) {
-        document.documentElement.style.setProperty('--wl-width', savedW + 'px');
+      let width = (() => { try { return Number(localStorage.getItem(WL_WIDTH_KEY)) || null; } catch (_) { return null; } })();
+      const clampWidth = value => Math.max(200, Math.min(value, Math.max(480, Math.min(720, Math.floor(window.innerWidth * 0.65)))));
+      const applyWidth = () => {
+        if (width === null) return;
+        const style = document.documentElement.style;
+        const value = clampWidth(width) + 'px';
+        if (style.getPropertyValue('--wl-width') === value) return;
+        style.setProperty('--wl-width', value);
         C.getChart?.()?.resize?.();
-      }
+      };
+      applyWidth();
+      window.addEventListener('resize', applyWidth);
       const resizerEl = document.createElement('div');
       resizerEl.id = 'watchlistResizer';
       resizerEl.className = 'wl-panel-resizer';
-      resizerEl.title = '左右拖动调整面板宽度';
+      resizerEl.title = '左右拖动调整面板宽度；双击重置';
       wlResizerEl = resizerEl;
       panel.prepend(resizerEl);
+      resizerEl.addEventListener('dblclick', () => {
+        width = 332;
+        applyWidth();
+        try { localStorage.removeItem(WL_WIDTH_KEY); } catch (_) {}
+      });
       resizerEl.addEventListener('pointerdown', ev => {
-        if (ev.button !== 0) return;
+        if (ev.button !== 0 || !ev.isPrimary) return;
         ev.preventDefault();
-        try { resizerEl.setPointerCapture(ev.pointerId); } catch(_) {}
-        const startX = ev.clientX;
-        const startW = panel.clientWidth;
-        const onMove = me => {
-          const newW = Math.max(260, Math.min(480, startW - (me.clientX - startX)));
-          document.documentElement.style.setProperty('--wl-width', newW + 'px');
-          C.getChart?.()?.resize?.();
+        resizerEl.setPointerCapture(ev.pointerId);
+        resizerEl.classList.add('is-dragging');
+        const startX = ev.clientX, startW = panel.getBoundingClientRect().width;
+        const events = new AbortController(), { signal } = events;
+        let moved = false;
+        const onMove = move => {
+          if (move.pointerId !== ev.pointerId || (!moved && move.clientX === startX)) return;
+          moved = true;
+          width = clampWidth(startW + startX - move.clientX);
+          applyWidth();
         };
-        const onUp = () => {
-          try { resizerEl.releasePointerCapture(ev.pointerId); } catch(_) {}
-          window.removeEventListener('pointermove', onMove);
-          window.removeEventListener('pointerup', onUp);
-          try { localStorage.setItem(WL_WIDTH_KEY, String(panel.clientWidth)); } catch(_) {}
+        const finish = event => {
+          if (event.pointerId !== undefined && event.pointerId !== ev.pointerId) return;
+          events.abort();
+          resizerEl.classList.remove('is-dragging');
+          if (resizerEl.hasPointerCapture(ev.pointerId)) resizerEl.releasePointerCapture(ev.pointerId);
+          if (moved) {
+            try { localStorage.setItem(WL_WIDTH_KEY, String(width)); } catch (_) {}
+          }
         };
-        window.addEventListener('pointermove', onMove);
-        window.addEventListener('pointerup', onUp);
+        window.addEventListener('pointermove', onMove, { signal });
+        window.addEventListener('pointerup', finish, { signal });
+        window.addEventListener('pointercancel', finish, { signal });
+        window.addEventListener('blur', finish, { signal });
       });
     };
     initWlResizer();

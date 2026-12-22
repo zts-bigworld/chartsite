@@ -64,12 +64,35 @@
   }
 
   /* ---- Formula detection ---- */
+  const formulaOperator = /[+\-*/()]/;
+  const formulaDelimiter = /[+\-*/()\s]/;
+  const numericLeft = /^\s*(?:\d+(?:\.\d+)?|\.\d+)\s*[-/]/;
+  const explicitArithmetic = /[+*()]|\s[-/]|[-/]\s/;
+
   function looksLikeFormula(raw) {
-    if (!raw || raw.length < 3) return false;
-    if (/[/*+()]/.test(raw)) return true;
-    if (/\s-\s/.test(raw)) return true;
-    if (/^[A-Za-z0-9_.:#]+[-][A-Za-z0-9_.:#]+$/.test(raw)) return true;
-    return false;
+    if (!raw) return false;
+    if (explicitArithmetic.test(raw) || numericLeft.test(raw)) return true;
+    if (!/[/-]/.test(raw)) return false;
+    // A single catalog symbol can contain a dash or a slash.
+    if (/^[\w.:#]+(?:[-/][\w.:#]+)*[-/]?$/.test(raw)) {
+      const query = normalize(raw);
+      if (CS.getState().symbols.some(s => s.market !== 'formula' && [s.symbol, s.code, CS.shortCode(s)]
+        .some(code => code && normalize(code) === query))) return false;
+    }
+    return raw.includes('/') || /^[\w.:#]+(?:-[\w.:#]+)+$/.test(raw);
+  }
+
+  function isFormulaQuery(raw) {
+    return (formulaBarVisible && formulaOperator.test(raw)) || looksLikeFormula(raw.trim());
+  }
+
+  function getFormulaOperand(raw, caretPos = raw.length) {
+    if (!isFormulaQuery(raw)) return null;
+    let start = caretPos, end = caretPos;
+    while (start > 0 && !formulaDelimiter.test(raw[start - 1])) start--;
+    while (end < raw.length && !formulaDelimiter.test(raw[end])) end++;
+    const token = raw.slice(start, end);
+    return token && !/^\d+(?:\.\d+)?$/.test(token) ? { token, start, end } : null;
   }
 
   function syncClearBtn() {
@@ -135,6 +158,7 @@
       formulaBar.hidden = !formulaBarVisible;
       formulaBtn.setAttribute('aria-expanded', String(formulaBarVisible));
       if (formulaBarVisible) input.focus();
+      selected = 0; renderResults(true);
     };
 
     dialog.querySelectorAll('.search-formula-op').forEach(btn => {
@@ -159,13 +183,20 @@
     input.oninput = () => {
       syncClearBtn();
       const raw = input.value.trim();
-      if (looksLikeFormula(raw) && !formulaBarVisible) {
+      if ((explicitArithmetic.test(raw) || numericLeft.test(raw)) && !formulaBarVisible) {
         formulaBarVisible = true;
         formulaBar.hidden = false;
         formulaBtn.setAttribute('aria-expanded', 'true');
       }
       selected = 0; renderResults(false);
     };
+    const refreshOperand = () => {
+      if (isFormulaQuery(input.value)) { selected = 0; renderResults(false); }
+    };
+    input.addEventListener('click', refreshOperand);
+    input.addEventListener('keyup', e => {
+      if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) refreshOperand();
+    });
 
     dialog.addEventListener('keydown', e => {
       if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(); return; }
@@ -224,6 +255,9 @@
       if (s.remote && !isFormula) {
         const tag = document.createElement('span'); tag.className = 'search-remote-tag'; tag.textContent = '在线扩展'; code.append(tag);
       }
+      if (s._insertIntoFormula) {
+        const tag = document.createElement('span'); tag.className = 'search-remote-tag'; tag.textContent = '填入公式'; code.append(tag);
+      }
       if (isFormula) {
         const fxTag = document.createElement('span'); fxTag.className = 'search-remote-tag search-fx-tag'; fxTag.textContent = '合成公式'; code.prepend(fxTag);
       }
@@ -250,8 +284,10 @@
     highlight();
   }
 
-  function filterLocal() {
-    const tokens = input.value.toLowerCase().trim().split(/\s+/).map(normalize).filter(Boolean);
+  function filterLocal(queryOverride) {
+    const raw = input.value;
+    const query = queryOverride ?? getFormulaOperand(raw, input.selectionStart)?.token ?? raw;
+    const tokens = query.trim().split(/\s+/).map(normalize).filter(Boolean);
     const watched = CS.getWatchlistSymbols?.() || CS.getState().watchlist || new Set();
     const rank = s => {
       const code = normalize(CS.shortCode(s)), native = normalize(s.code), q = tokens.join('');
@@ -268,47 +304,59 @@
   function renderResults(immediate = false) {
     clearTimeout(searchTimer);
     const seq = ++searchSeq;
-    const localItems = filterLocal();
+    const raw = input.value, q = raw.trim();
+    const isFormula = isFormulaQuery(raw);
+    const opCtx = getFormulaOperand(raw, input.selectionStart);
+    const query = opCtx?.token ?? q;
+    const tagOperands = items => opCtx
+      ? items.filter(s => s.market !== 'formula').map(s => ({ ...s, _insertIntoFormula: opCtx }))
+      : items;
+    const localItems = isFormula && !opCtx ? [] : tagOperands(filterLocal(query));
     drawRows(localItems, filter === 'watchlist'
       ? '观察清单暂无匹配品种'
-      : (input.value.trim() ? '正在全球市场目录检索...' : '正在加载市场列表...'));
-    if (filter === 'watchlist') return;
-    const q = input.value.trim();
+      : (q ? '正在全球市场目录检索...' : '正在加载市场列表...'));
+    const preview = isFormula && !/[+\-*/(\s]$/.test(raw);
+    if (filter === 'watchlist' && !preview) return;
     const marketParam = filter === 'all' ? '' : filter;
-    const isFormula = looksLikeFormula(q);
 
     const runFetch = async () => {
-      try {
-        const [searchRes, formulaRes] = await Promise.all([
-          CS.api('/api/search?q=' + encodeURIComponent(q) + '&market=' + encodeURIComponent(marketParam) + '&limit=80&remote=1'),
-          isFormula
-            ? CS.api('/api/formula/preview?expr=' + encodeURIComponent(q)).catch(err => ({ ok: false, error: err.message }))
-            : Promise.resolve(null),
-        ]);
-        if (seq !== searchSeq || !dialog || dialog.hidden) return;
-        const remoteItems = Array.isArray(searchRes?.items) ? searchRes.items : [];
-        let allItems = [...remoteItems];
-
-        if (formulaRes && formulaRes.ok && formulaRes.item) {
-          const fi = { ...formulaRes.item, _isFormula: true };
-          if (!fi.market) fi.market = 'formula';
-          allItems = [fi, ...allItems.filter(x => x.symbol !== fi.symbol)];
-        } else if (formulaRes && !formulaRes.ok && isFormula && remoteItems.length === 0) {
-          const errDiv = document.createElement('div');
-          errDiv.className = 'search-formula-error';
-          errDiv.textContent = '公式解析失败：' + (formulaRes.error || '操作数未能识别，请检查符号是否正确');
-          const parent = results.parentNode;
-          if (!parent.querySelector('.search-formula-error')) parent.insertBefore(errDiv, results);
-        }
-
-        if (allItems.length || q || marketParam) drawRows(allItems);
-      } catch (_) {}
+      const [searchRes, formulaRes] = await Promise.all([
+        filter !== 'watchlist' && (!isFormula || opCtx)
+          ? CS.api('/api/search?q=' + encodeURIComponent(query) + '&market=' + encodeURIComponent(marketParam) + '&limit=80&remote=1').catch(() => null)
+          : null,
+        preview
+          ? CS.api('/api/formula/preview?expr=' + encodeURIComponent(q)).catch(err => ({ ok: false, error: err.message }))
+          : null,
+      ]);
+      if (seq !== searchSeq || !dialog || dialog.hidden) return;
+      const remoteItems = Array.isArray(searchRes?.items) ? tagOperands(searchRes.items.filter(s => s && s.chart !== 'line')) : [];
+      const allItems = [...remoteItems];
+      if (opCtx || remoteItems.length === 0) {
+        const seen = new Set(remoteItems.map(s => s.symbol));
+        allItems.push(...localItems.filter(s => !seen.has(s.symbol)));
+      }
+      if (formulaRes?.ok && formulaRes.item) {
+        const fi = { market: 'formula', ...formulaRes.item, _isFormula: true };
+        const duplicate = allItems.findIndex(s => s.symbol === fi.symbol);
+        if (duplicate !== -1) allItems.splice(duplicate, 1);
+        allItems.unshift(fi);
+        selected = 0;
+      }
+      drawRows(allItems);
+      if (formulaRes && !formulaRes.ok && allItems.length === 0) {
+        const errDiv = document.createElement('div');
+        errDiv.className = 'search-formula-error';
+        errDiv.textContent = '公式解析失败：' + (formulaRes.error || '操作数未能识别，请检查符号是否正确');
+        results.before(errDiv);
+      }
     };
     searchTimer = setTimeout(runFetch, immediate ? 0 : 120);
   }
 
   async function pick(item) {
     if (!item) return;
+    const opCtx = !item._isFormula && item._insertIntoFormula;
+    const raw = input.value, seq = searchSeq;
     let resolved = item;
     if (resolved.remote && !resolved._isFormula) {
       try {
@@ -320,6 +368,18 @@
       } catch (e) { CS.setStatus('保存扩展品种失败: ' + e.message, true); return; }
     }
     resolved = CS.registerSymbol?.(resolved) || resolved;
+    if (opCtx) {
+      if (seq !== searchSeq || dialog.hidden || input.value !== raw) return;
+      const { start, end } = opCtx;
+      const inserted = resolved.code || CS.shortCode(resolved) || resolved.symbol;
+      input.value = raw.slice(0, start) + inserted + raw.slice(end);
+      input.focus();
+      input.setSelectionRange(start + inserted.length, start + inserted.length);
+      syncClearBtn();
+      selected = 0;
+      renderResults(true);
+      return;
+    }
     if (options.mode === 'compare') {
       if (resolved.symbol === CS.getState().symbol) { CS.setStatus('请选择其他品种进行对比'); return; }
       if (comparisons.some(x => x.symbol === resolved.symbol)) { CS.setStatus('该品种已在对比中'); return; }

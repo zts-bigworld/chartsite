@@ -78,7 +78,13 @@
   badge.id = 'candleCountdownBadge';
   var badgeTimer = null;
 
+  CS.updateCountdownBadge = updateCountdownBadge;
   function updateCountdownBadge() {
+    renderCountdownBadge();
+    CS.priceAxis?.syncCountdown(CS.getChart(), badge.offsetHeight);
+  }
+
+  function renderCountdownBadge() {
     var chart = CS.getChart();
     var st = CS.getState();
     var cfg = CS.getChartSettings();
@@ -103,45 +109,21 @@
     var color = isUp ? (cfg.upColor || '#66bb6a') : (cfg.downColor || '#f7525f');
     badge.textContent = text;
     badge.style.background = color;
-    positionBadge(chart, lastBar.close);
+    positionBadge(chart);
   }
 
-  function positionBadge(chart, price) {
+  function positionBadge(chart) {
     var stage = $('chartStage');
-    if (!stage) { badge.style.display = 'none'; return; }
-    var pt = {};
-    try { pt = chart.convertToPixel({ value: price }, { paneId: 'candle_pane', absolute: true }) || {}; } catch(e) {}
-    if (typeof pt.y !== 'number' || !isFinite(pt.y)) { badge.style.display = 'none'; return; }
-    var chartEl = $('chart');
-    if (!chartEl) { badge.style.display = 'none'; return; }
-    var chartRect = chartEl.getBoundingClientRect();
-    var stageRect = stage.getBoundingClientRect();
-    var yAxisDom;
-    try { yAxisDom = chart.getDom('candle_pane', 'yAxis'); } catch(e) {}
-    if (!yAxisDom) { badge.style.display = 'none'; return; }
-    var yAxisRect = yAxisDom.getBoundingClientRect();
-    var isRight = (CS.getChartSettings().position || 'right') === 'right';
-    var yInStage = (chartRect.top - stageRect.top) + pt.y;
-    var badgeTop = yInStage + 22;
-    var mainDom;
-    try { mainDom = chart.getDom('candle_pane', 'main'); } catch(e) {}
-    if (mainDom) {
-      var mr = mainDom.getBoundingClientRect();
-      var minY = mr.top - stageRect.top + 4;
-      var maxY = mr.bottom - stageRect.top - 24;
-      badgeTop = Math.min(Math.max(badgeTop, minY), maxY);
-    }
-    badge.style.top = badgeTop + 'px';
+    var axis = chart.getDom('candle_pane', 'yAxis');
+    var pos = CS.priceAxis?.labelLayout();
+    if (!stage || !axis || !Number.isFinite(pos?.badgeTop)) { badge.style.display = 'none'; return; }
+    var rect = axis.getBoundingClientRect();
+    var origin = stage.getBoundingClientRect();
+    badge.style.top = (rect.top - origin.top + pos.badgeTop) + 'px';
+    badge.style.left = (rect.left - origin.left) + 'px';
+    badge.style.width = rect.width + 'px';
+    badge.style.fontSize = Math.min(11, (rect.width - 4) / 5) + 'px';
     badge.style.display = '';
-    if (isRight) {
-      badge.style.left = '';
-      badge.style.right = Math.max(0, stageRect.right - yAxisRect.right) + 'px';
-      badge.style.width = yAxisRect.width + 'px';
-    } else {
-      badge.style.right = '';
-      badge.style.left = Math.max(0, yAxisRect.left - stageRect.left) + 'px';
-      badge.style.width = yAxisRect.width + 'px';
-    }
   }
 
   function startCountdown() {
@@ -190,7 +172,7 @@
         } catch(e) {}
       }
       var wmText = cfg.watermarkText || '@Trader-D.Aren';
-      var wmAlpha = Math.min(0.80, Math.max(0.05, (Number(cfg.watermarkAlpha) || 26) / 100));
+      var wmAlpha = Math.min(0.80, Math.max(0.05, (Number(cfg.watermarkAlpha ?? 8)) / 100));
       var wmSize = Number(cfg.watermarkSize) || 28;
       ctx.save();
       ctx.globalAlpha = wmAlpha;
@@ -222,11 +204,11 @@
         ctx.save();
         ctx.textAlign = 'center';
         ctx.textBaseline = 'bottom';
-        ctx.fillStyle = 'rgba(45, 55, 72, 0.72)';
-        ctx.font = 'bold 13px Arial,"Microsoft YaHei",sans-serif';
+        ctx.fillStyle = 'rgba(45, 55, 72, 0.38)';
+        ctx.font = 'bold 11px Arial,"Microsoft YaHei",sans-serif';
         ctx.fillText(symLabel, W / 2, H - 48);
-        ctx.font = '12px Arial,"Microsoft YaHei",sans-serif';
-        ctx.fillStyle = 'rgba(65, 75, 92, 0.62)';
+        ctx.font = '10px Arial,"Microsoft YaHei",sans-serif';
+        ctx.fillStyle = 'rgba(65, 75, 92, 0.34)';
         ctx.fillText(dtStr, W / 2, H - 32);
         ctx.restore();
       }
@@ -791,7 +773,7 @@
         (function(r, ovObj) {
           r.addEventListener('click', function(e) {
             if (e.target.closest('button')) return;
-            try { chart && chart.overrideOverlay && chart.overrideOverlay({ id: ovObj.id, zLevel: 10 }); } catch(err) {}
+            CS.selectOverlay?.(ovObj.id);
           });
           r.querySelector('[data-ot="eye"]').onclick = function(e) {
             e.stopPropagation();
@@ -865,6 +847,8 @@
     {
       title: '图表导航与价格坐标',
       rows: [
+        ['直切 5分 / 15分 / 1时 / 4时 / 日 / 周 / 月', '1–7'],
+        ['切换到相邻的更小 / 更大周期', '[ / ]'],
         ['主图上下 / 左右自由拖动', '左键按住拖动'],
         ['向左 / 向右滚动 K 线', '← / →'],
         ['放大 / 缩小时间轴', '+ / - 或 滚轮'],
@@ -884,6 +868,7 @@
         ['开关选股器抽屉', 'Alt+S'],
         ['开关量化与分析中心', 'Alt+Q'],
         ['切换专注看盘模式 (Zen)', 'Alt+Z'],
+        ['专注模式下显示或隐藏图表状态', 'I'],
         ['重命名常见清单分类 / 分组', 'F2 / 双击'],
       ]
     },
@@ -949,6 +934,8 @@
   // 7. GLOBAL KEYBOARD SHORTCUTS
   // ══════════════════════════════════════════════════════════════════
 
+  const INTERVAL_HOTKEYS = ['5m', '15m', '1h', '4h', '1d', '1w', '1M'];
+
   document.addEventListener('keydown', function(e) {
     var target = e.target;
     var inInput = target && (
@@ -957,6 +944,15 @@
       (typeof target.getAttribute === 'function' && target.getAttribute('contenteditable') === 'true') ||
       (typeof target.closest === 'function' && target.closest('.tv-modal,[role="dialog"],dialog'))
     );
+
+    if (!e.altKey && !e.ctrlKey && !e.metaKey && /^[1-7\[\]]$/.test(e.key)) {
+      if (e.defaultPrevented || e.isComposing || inInput || blockShortcut() ||
+          !$('intervalPopover')?.hidden) return;
+      e.preventDefault();
+      if (e.key === '[' || e.key === ']') CS.stepInterval(e.key === '[' ? -1 : 1);
+      else CS.setInterval(INTERVAL_HOTKEYS[Number(e.key) - 1]);
+      return;
+    }
 
     // Alt+G: jump to date
     if (e.altKey && !e.shiftKey && !e.ctrlKey && !e.metaKey && e.key.toLowerCase() === 'g') {
@@ -1066,6 +1062,9 @@
     CS.onEvent && CS.onEvent('overlayChanged', function() { if (otOpen) setTimeout(renderObjectTree, 60); });
     CS.onEvent && CS.onEvent('overlayRemoved', function() { if (otOpen) setTimeout(renderObjectTree, 60); });
     CS.onEvent && CS.onEvent('overlaySelected', function() { if (otOpen) renderObjectTree(); });
+    CS.onEvent && CS.onEvent('overlayDeselected', function() {
+      if (otOpen) otDrawer.querySelector('.ot-selected')?.classList.remove('ot-selected');
+    });
     CS.onEvent && CS.onEvent('toggleObjectTree', function(d) {
       if (d && d.open !== undefined) { if (d.open) openObjectTree(); else closeObjectTree(); }
       else { toggleObjectTree(); }

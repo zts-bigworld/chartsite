@@ -615,31 +615,85 @@
   ═══════════════════════════════════════════════════════════════════ */
 
   var zenActive = false;
+  var statusKey = 'chartsite.statusDrawer.v1';
+  var statusOpen = { normal: true, zen: false };
+  try {
+    var savedStatus = JSON.parse(localStorage.getItem(statusKey));
+    Object.keys(statusOpen).forEach(function (mode) {
+      if (savedStatus && typeof savedStatus[mode] === 'boolean') statusOpen[mode] = savedStatus[mode];
+    });
+  } catch (_) { /* Use defaults when storage is unavailable. */ }
 
-  function refreshZenExitLabel() {
+  function syncStatusDrawer() {
+    var open = statusOpen[zenActive ? 'zen' : 'normal'];
+    $('chartStatusToggle').setAttribute('aria-expanded', String(open));
+    $('chartStatusDrawer').toggleAttribute('inert', !open);
+  }
+
+  function toggleStatusDrawer() {
+    var mode = zenActive ? 'zen' : 'normal';
+    statusOpen[mode] = !statusOpen[mode];
+    syncStatusDrawer();
+    try { localStorage.setItem(statusKey, JSON.stringify(statusOpen)); } catch (_) {}
+  }
+
+  function refreshZenFloatingBar() {
+    if (!zenActive) return;
     var CS = window.ChartSite;
-    var st = CS.getState ? CS.getState() : {};
-    var shortSym = st.symbol ? st.symbol.split(':').pop() : '\u2014';
-    var iv = st.interval || '\u2014';
-    var exitBtn = $('zenExitBtn');
-    if (exitBtn) {
-      var labelSpan = exitBtn.querySelector('.zen-label');
-      var labelText = shortSym + ' \u00b7 ' + iv + ' | \u9000\u51fa\u4e13\u6ce8 (Esc)';
-      if (labelSpan) labelSpan.textContent = labelText;
-      else exitBtn.textContent = labelText;
+    var st = CS.getKlineTarget();
+    var symbolLabel = $('zenSymbolLabel');
+    var strip = $('zenIntervalStrip');
+    symbolLabel.textContent = st.symbol ? st.symbol.split(':').pop() : '—';
+    symbolLabel.title = symbolLabel.textContent;
+
+    var visible = CS.getPinnedIntervals();
+    if (st.interval && !visible.includes(st.interval)) visible.push(st.interval);
+    var buttons = Array.from(strip.children);
+    var changed = buttons.length !== visible.length ||
+      buttons.some(function (button, i) { return button.value !== visible[i]; });
+    var focusedInterval = changed && strip.contains(document.activeElement) ? document.activeElement.value : null;
+    if (changed) {
+      buttons = visible.map(function (iv) {
+        var button = document.createElement('button');
+        button.type = 'button';
+        button.value = iv;
+        button.textContent = CS.formatIntervalLabel(iv);
+        button.title = iv;
+        button.onclick = function () { CS.setInterval(iv); };
+        return button;
+      });
+      strip.replaceChildren.apply(strip, buttons);
     }
+    var supported = new Set(CS.getSupportedIntervals(visible));
+    var activeBtn;
+    buttons.forEach(function (button) {
+      var active = button.value === st.interval;
+      if (active) {
+        changed = changed || !button.classList.contains('on');
+        activeBtn = button;
+      }
+      button.classList.toggle('on', active);
+      button.setAttribute('aria-pressed', String(active));
+      button.disabled = !supported.has(button.value);
+    });
+    if (focusedInterval) {
+      var focusBtn = buttons.find(function (button) { return button.value === focusedInterval && !button.disabled; });
+      (focusBtn || (activeBtn && !activeBtn.disabled ? activeBtn : $('zenIntervalMoreBtn'))).focus({ preventScroll: true });
+    }
+    if (changed && activeBtn) activeBtn.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   }
 
   function toggleZenMode() {
     var CS = window.ChartSite;
     zenActive = !zenActive;
     document.body.classList.toggle('zen-mode', zenActive);
+    syncStatusDrawer();
     var trigger = $('zenTrigger');
     if (trigger) {
       trigger.setAttribute('aria-pressed', String(zenActive));
       trigger.classList.toggle('on', zenActive);
     }
-    refreshZenExitLabel();
+    refreshZenFloatingBar();
     function resizeAll() {
       var mc = CS.getChart();
       if (mc) { try { mc.resize(); } catch (_) {} }
@@ -839,7 +893,7 @@
     const ws = wsState.ws;
     if (ws?.readyState !== WebSocket.OPEN) return;
     const {symbol, interval, market} = window.ChartSite.getKlineTarget();
-    const key = symbol && market === 'crypto' && nativeKlineIntervals.has(interval) ? symbol + '/' + interval : '';
+    const key = symbol && (market === 'crypto' || market === 'crypto_perp') && nativeKlineIntervals.has(interval) ? symbol + '/' + interval : '';
     if (key === wsState.klineKey) return;
     if (key) ws.send(JSON.stringify({action: 'subscribe_kline', symbol, interval}));
     else ws.send(JSON.stringify({action: 'unsubscribe_kline'}));
@@ -1181,23 +1235,31 @@
   }
 
   function injectMtfStrip() {
-    var overlay = $('chartHeaderOverlay');
+    var overlay = $('chartStatusDrawer').firstElementChild;
     if (!overlay || $('mtfStrip')) return;
     var strip = document.createElement('div');
     strip.id = 'mtfStrip';
     overlay.appendChild(strip);
   }
 
-  function injectZenExitBtn() {
-    if ($('zenExitBtn')) return;
-    var btn = document.createElement('button');
-    btn.type = 'button'; btn.id = 'zenExitBtn';
-    var labelSpan = document.createElement('span');
-    labelSpan.className = 'zen-label';
-    labelSpan.textContent = '\u9000\u51fa\u4e13\u6ce8 (Alt+Z)';
-    btn.appendChild(labelSpan);
-    btn.onclick = function () { toggleZenMode(); };
-    document.body.appendChild(btn);
+  function injectZenFloatingBar() {
+    if ($('zenFloatingBar')) return;
+    var bar = document.createElement('div');
+    bar.id = 'zenFloatingBar';
+    bar.setAttribute('role', 'group');
+    bar.setAttribute('aria-label', '专注看盘');
+    bar.innerHTML =
+      '<span id="zenSymbolLabel"></span>' +
+      '<div id="zenIntervalStrip" role="group" aria-label="时间周期"></div>' +
+      '<button type="button" id="zenIntervalMoreBtn" title="全部周期与自定义" aria-label="全部周期与自定义" aria-controls="intervalPopover" aria-expanded="false">▾</button>' +
+      '<button type="button" id="zenExitBtn">退出专注 (Esc)</button>';
+    var more = bar.querySelector('#zenIntervalMoreBtn');
+    more.onclick = function (e) {
+      e.stopPropagation();
+      window.ChartSite.toggleIntervalPopover(more);
+    };
+    bar.querySelector('#zenExitBtn').onclick = toggleZenMode;
+    document.body.appendChild(bar);
   }
 
   function injectBacktestBadge() {
@@ -1243,7 +1305,9 @@
 
     injectTopbarButtons();
     injectMtfStrip();
-    injectZenExitBtn();
+    syncStatusDrawer();
+    $('chartStatusToggle').addEventListener('click', toggleStatusDrawer);
+    injectZenFloatingBar();
     injectBacktestBadge();
     registerCustomOverlays();
     exposeApi();
@@ -1256,6 +1320,13 @@
         if (cmdPaletteOpen) closeCommandPalette(); else openCommandPalette();
         return;
       }
+      if (zenActive && !e.defaultPrevented && !e.repeat && !e.isComposing &&
+          !e.altKey && !e.ctrlKey && !e.metaKey && e.key.toLowerCase() === 'i' &&
+          !e.target.isContentEditable && !e.target.closest?.('input, select, textarea, dialog, [role="dialog"]')) {
+        e.preventDefault();
+        toggleStatusDrawer();
+        return;
+      }
       /* Alt+Z — not inside input / dialog */
       if (e.altKey && !e.ctrlKey && !e.metaKey && e.key.toLowerCase() === 'z') {
         var tg = e.target;
@@ -1266,21 +1337,31 @@
         return;
       }
       /* Esc — exit zen if no other dialog open */
-      if (e.key === 'Escape' && zenActive && !cmdPaletteOpen) {
+      if (e.key === 'Escape' && !e.defaultPrevented && zenActive && !cmdPaletteOpen) {
         var dlgs = document.querySelectorAll('dialog:not([hidden]),[role="dialog"]:not([hidden])');
         var hasOther = false;
         for (var di = 0; di < dlgs.length; di++) {
           if (dlgs[di].getClientRects().length > 0) { hasOther = true; break; }
         }
-        if (!hasOther) { e.preventDefault(); toggleZenMode(); }
+        if (hasOther) return;
+        if (!$('intervalPopover').hidden) {
+          e.preventDefault();
+          e.stopPropagation();
+          CS.closeIntervalPopover();
+          $('zenIntervalMoreBtn').focus();
+          return;
+        }
+        e.preventDefault();
+        toggleZenMode();
       }
     }, true);
 
     /* ChartSite event wiring */
     CS.onEvent('barsLoading', syncKlineSubscription);
+    CS.onEvent('intervalsChanged', refreshZenFloatingBar);
     CS.onEvent('symbolChanged', function (d) {
       subCharts.forEach(refreshSubChartDrawings);
-      if (zenActive) refreshZenExitLabel();
+      refreshZenFloatingBar();
       var sym = d && d.symbol;
       updateMtfStrip(sym);
       if (sym) {
@@ -1312,7 +1393,7 @@
     CS.onEvent('drawingMtfSyncChanged', () => subCharts.forEach(refreshSubChartDrawings));
 
     CS.onEvent('barsLoaded', function (d) {
-      if (zenActive) refreshZenExitLabel();
+      refreshZenFloatingBar();
       var sym = d && d.symbol;
       updateMtfStrip(sym);
       refreshPositionOverlay();

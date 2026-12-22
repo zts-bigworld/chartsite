@@ -6,10 +6,11 @@ import json
 import logging
 import threading
 import time
+from datetime import datetime
 
 from starlette.websockets import WebSocket
 
-from . import db, history, quotes, universe
+from . import crypto_us, db, history, quotes, universe
 from .intervals import parse_interval
 
 try:
@@ -21,6 +22,10 @@ log = logging.getLogger(__name__)
 BINANCE_URL = "wss://stream.binance.com:9443/ws/!miniTicker@arr"
 BINANCE_KLINE_URL = "wss://stream.binance.com:9443/stream?streams="
 BINANCE_KLINE_INTERVALS = {"1m", "3m", "5m", "15m", "30m", "1h", "2h", "4h", "6h", "12h", "1d", "1w"}
+KRAKEN_WS_URL = "wss://ws.kraken.com/v2"
+KRAKEN_WS_KLINE_INTERVALS = {"1m": 1, "5m": 5, "15m": 15, "30m": 30, "1h": 60,
+                             "4h": 240, "1d": 1440, "1w": 10080}
+_KRAKEN_MINUTES_TO_INTERVAL = {minutes: interval for interval, minutes in KRAKEN_WS_KLINE_INTERVALS.items()}
 PUSH_INTERVAL = 0.8
 SEND_TIMEOUT = 2.0
 PREWARM_PAUSE = 1.0
@@ -41,7 +46,7 @@ def _resolve_symbols(symbols):
 class QuoteHub:
     def __init__(self):
         self.clients: dict[WebSocket, set[str]] = {}
-        self._klines: dict[WebSocket, tuple[str, str, str]] = {}
+        self._klines: dict[WebSocket, tuple[str, str, str, str]] = {}
         self._lock = threading.Lock()
         self._send_locks = {}
         self._pending = {}
@@ -86,20 +91,25 @@ class QuoteHub:
             raise ValueError("subscribe_kline requires a symbol and interval")
         _, _, interval = parse_interval(interval)
         item = await asyncio.to_thread(universe.resolve_instrument, symbol)
-        if item is None or item["market"] != "crypto" or interval not in BINANCE_KLINE_INTERVALS:
+        if item is None or item["market"] not in {"crypto", "crypto_perp"} or interval not in BINANCE_KLINE_INTERVALS:
             raise ValueError("unsupported realtime kline symbol or interval")
         with self._lock:
             if websocket in self.clients:
-                self._klines[websocket] = (item["symbol"], interval, item["code"].upper())
+                self._klines[websocket] = (item["symbol"], interval, item["code"].upper(), item["market"])
 
-    def kline_streams(self):
+    def kline_streams(self, market=None):
         with self._lock:
-            return {(code, interval) for _, interval, code in self._klines.values()}
+            return {(code, interval) for _, interval, code, kind in self._klines.values()
+                    if market is None or kind == market}
 
-    def kline_symbols(self, code, interval):
+    def kline_subscriptions(self):
         with self._lock:
-            return {symbol for symbol, period, upstream in self._klines.values()
-                    if (upstream, period) == (code, interval)}
+            return set(self._klines.values())
+
+    def kline_symbols(self, code, interval, market=None):
+        with self._lock:
+            return {symbol for symbol, period, upstream, kind in self._klines.values()
+                    if (upstream, period) == (code, interval) and (market is None or kind == market)}
 
     async def broadcast_kline(self, symbol, interval, bar):
         with self._lock:
@@ -275,6 +285,32 @@ async def binance_ws_loop(quote_hub=None):
         delay = min(delay * 2, 60)
 
 
+async def kraken_poll_loop(quote_hub=None):
+    """Kraken 无原生推流时，用 5 秒轮询驱动同一条广播通道。"""
+    quote_hub = quote_hub if quote_hub is not None else hub
+    while True:
+        try:
+            items = []
+            for symbol in quote_hub.subscribed_symbols():
+                item = universe.resolve_instrument(symbol)
+                if item is not None and item.get("market") in {"crypto", "crypto_perp"}:
+                    items.append(item)
+            fresh = {}
+            for market in ("crypto", "crypto_perp"):
+                batch = [item for item in items if item["market"] == market]
+                if batch:
+                    fresh.update(await asyncio.to_thread(crypto_us.quotes, batch, market))
+            if fresh:
+                await quote_hub.broadcast_quotes(fresh)
+                _update_status(lastMessageAt=int(time.time() * 1000))
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            _update_status(lastError=str(exc))
+            log.warning("Kraken quote polling failed: %s", exc)
+        await asyncio.sleep(5)
+
+
 def _parse_binance_kline_event(payload):
     """Return (code, interval, wire bar, quote volume) for a valid combined event."""
     try:
@@ -299,7 +335,7 @@ async def binance_kline_ws_loop(quote_hub=None):
     quote_hub = quote_hub if quote_hub is not None else hub
     delay = 5
     while True:
-        streams = quote_hub.kline_streams()
+        streams = quote_hub.kline_streams("crypto")
         if not streams:
             _update_status(lastKlineError=None)
             delay = 5
@@ -313,7 +349,7 @@ async def binance_kline_ws_loop(quote_hub=None):
             async with websockets.connect(url, open_timeout=15, ping_interval=20,
                                           ping_timeout=20, close_timeout=5) as socket:
                 _update_status(binanceKlineConnected=True, lastKlineError=None)
-                while streams == quote_hub.kline_streams():
+                while streams == quote_hub.kline_streams("crypto"):
                     try:
                         raw = await asyncio.wait_for(socket.recv(), timeout=1)
                         parsed = _parse_binance_kline_event(json.loads(raw))
@@ -324,7 +360,7 @@ async def binance_kline_ws_loop(quote_hub=None):
                     code, interval, bar, amount = parsed
                     _update_status(lastKlineMessageAt=int(time.time() * 1000))
                     delay = 5
-                    for symbol in quote_hub.kline_symbols(code, interval):
+                    for symbol in quote_hub.kline_symbols(code, interval, "crypto"):
                         if bar["closed"]:
                             row = (bar["timestamp"] // 1000, bar["open"], bar["high"], bar["low"],
                                    bar["close"], bar["volume"], amount)
@@ -342,6 +378,146 @@ async def binance_kline_ws_loop(quote_hub=None):
             _update_status(binanceKlineConnected=False)
         await asyncio.sleep(delay)
         delay = min(delay * 2, 60)
+
+
+def _parse_kraken_ohlc_event(payload):
+    if (not isinstance(payload, dict) or payload.get("channel") != "ohlc"
+            or payload.get("type") not in ("snapshot", "update")):
+        return
+    data = payload.get("data")
+    if not isinstance(data, list):
+        return
+    for row in data:
+        try:
+            ws_symbol, minutes = row["symbol"], row["interval"]
+            if not isinstance(ws_symbol, str) or not ws_symbol or type(minutes) is not int:
+                continue
+            interval = _KRAKEN_MINUTES_TO_INTERVAL[minutes]
+            start = datetime.fromisoformat(row["interval_begin"].replace("Z", "+00:00"))
+            if start.tzinfo is None:
+                continue
+            timestamp = int(start.timestamp() * 1000)
+            values = [quotes.number(row[key]) for key in ("open", "high", "low", "close", "volume")]
+            if None in values:
+                continue
+        except (AttributeError, KeyError, OSError, OverflowError, TypeError, ValueError):
+            continue
+        opening, high, low, close, volume = values
+        yield ws_symbol, interval, {"timestamp": timestamp, "open": opening, "high": high, "low": low,
+                                    "close": close, "volume": volume, "closed": False}
+
+
+async def _publish_kraken_bar(quote_hub, last_bars, symbol, interval, bar) -> bool:
+    key = (symbol, interval)
+    prev = last_bars.get(key)
+    if prev is not None:
+        if bar == prev or bar["timestamp"] < prev["timestamp"]:
+            return False
+        if bar["timestamp"] > prev["timestamp"]:
+            row = (prev["timestamp"] // 1000, prev["open"], prev["high"], prev["low"],
+                   prev["close"], prev["volume"], 0.0)
+            try:
+                await asyncio.to_thread(db.upsert_bars, symbol, interval, [row])
+            except Exception:
+                log.exception("Persisting Kraken kline %s %s", symbol, interval)
+            await quote_hub.broadcast_kline(symbol, interval, {**prev, "closed": True})
+    last_bars[key] = bar
+    await quote_hub.broadcast_kline(symbol, interval, bar)
+    return True
+
+
+def _kraken_ws_subscriptions(quote_hub):
+    return {(symbol, interval, code) for symbol, interval, code, market in quote_hub.kline_subscriptions()
+            if market == "crypto" and interval in KRAKEN_WS_KLINE_INTERVALS}
+
+
+async def kraken_kline_ws_loop(quote_hub=None):
+    quote_hub = quote_hub if quote_hub is not None else hub
+    last_bars = {}
+    delay = 5
+    while True:
+        subscriptions = _kraken_ws_subscriptions(quote_hub)
+        active = {(symbol, interval) for symbol, interval, _ in subscriptions}
+        last_bars = {key: bar for key, bar in last_bars.items() if key in active}
+        if not subscriptions:
+            _update_status(lastKlineError=None)
+            delay = 5
+            await asyncio.sleep(1)
+            continue
+        try:
+            if websockets is None:
+                raise RuntimeError("websockets dependency is unavailable")
+            streams = {}
+            for symbol, interval, code in sorted(subscriptions):
+                ws_symbol = await asyncio.to_thread(crypto_us.spot_ws_symbol, code)
+                if ws_symbol is not None:
+                    streams.setdefault(interval, {}).setdefault(ws_symbol, set()).add(symbol)
+            if subscriptions != _kraken_ws_subscriptions(quote_hub):
+                continue
+            if not streams:
+                await asyncio.sleep(1)
+                continue
+            async with websockets.connect(KRAKEN_WS_URL, open_timeout=15, ping_interval=20,
+                                          ping_timeout=20, close_timeout=5) as socket:
+                for interval, ws_symbols in streams.items():
+                    await socket.send(json.dumps({"method": "subscribe", "params": {
+                        "channel": "ohlc", "symbol": sorted(ws_symbols),
+                        "interval": KRAKEN_WS_KLINE_INTERVALS[interval], "snapshot": True,
+                    }}))
+                _update_status(binanceKlineConnected=True, lastKlineError=None)
+                while subscriptions == _kraken_ws_subscriptions(quote_hub):
+                    try:
+                        raw = await asyncio.wait_for(socket.recv(), timeout=1)
+                        payload = json.loads(raw)
+                    except (asyncio.TimeoutError, ValueError, TypeError):
+                        continue
+                    for ws_symbol, interval, bar in _parse_kraken_ohlc_event(payload):
+                        _update_status(binanceKlineConnected=True, lastKlineMessageAt=int(time.time() * 1000),
+                                       lastKlineError=None)
+                        delay = 5
+                        for symbol in streams.get(interval, {}).get(ws_symbol, ()):
+                            await _publish_kraken_bar(quote_hub, last_bars, symbol, interval, bar)
+        except Exception as exc:
+            _update_status(lastKlineError=str(exc))
+            log.warning("Kraken kline stream disconnected: %s; retry in %ss", exc, delay)
+        else:
+            continue
+        finally:
+            _update_status(binanceKlineConnected=False)
+        await asyncio.sleep(delay)
+        delay = min(delay * 2, 60)
+
+
+async def kraken_kline_poll_loop(quote_hub=None):
+    quote_hub = quote_hub if quote_hub is not None else hub
+    last_bars = {}
+    while True:
+        streams = {}
+        active = set()
+        for symbol, interval, code, market in quote_hub.kline_subscriptions():
+            if market == "crypto_perp" or interval not in KRAKEN_WS_KLINE_INTERVALS:
+                streams.setdefault((code, interval, market), set()).add(symbol)
+                active.add((symbol, interval))
+        last_bars = {key: bar for key, bar in last_bars.items() if key in active}
+        for (code, interval, market), symbols in sorted(streams.items()):
+            try:
+                rows = await asyncio.to_thread(crypto_us.klines, code, interval, None, 3, market)
+                if not rows:
+                    continue
+                bars = {ts * 1000: {"timestamp": ts * 1000, "open": opening, "high": high, "low": low,
+                                    "close": close, "volume": volume, "closed": False}
+                        for ts, opening, high, low, close, volume, _ in rows}
+                bar = bars[rows[-1][0] * 1000]
+                for symbol in symbols:
+                    key = (symbol, interval)
+                    prev = last_bars.get(key)
+                    if prev is not None and prev["timestamp"] < bar["timestamp"]:
+                        last_bars[key] = bars.get(prev["timestamp"], prev)
+                    if await _publish_kraken_bar(quote_hub, last_bars, symbol, interval, bar):
+                        _update_status(lastKlineMessageAt=int(time.time() * 1000))
+            except Exception as exc:
+                log.warning("Kraken kline polling failed for %s %s %s: %s", market, code, interval, exc)
+        await asyncio.sleep(4)
 
 
 def _non_crypto_symbols(symbols):
@@ -371,8 +547,12 @@ async def start_realtime_loops():
         return
     _loop_task = asyncio.current_task()
     start_prewarm_worker()
-    tasks = [asyncio.create_task(loop()) for loop in
-             (binance_ws_loop, binance_kline_ws_loop, non_crypto_poll_loop)]
+    # Binance 的推流在美国 IP 会被 451 拒绝；Kraken 现货用推流，其他 K 线用轮询。
+    if crypto_us.enabled():
+        loops = [kraken_poll_loop, kraken_kline_ws_loop, kraken_kline_poll_loop, non_crypto_poll_loop]
+    else:
+        loops = [binance_ws_loop, binance_kline_ws_loop, non_crypto_poll_loop]
+    tasks = [asyncio.create_task(loop()) for loop in loops]
     _update_status(running=True)
     try:
         await asyncio.gather(*tasks)

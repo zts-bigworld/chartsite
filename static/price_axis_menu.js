@@ -14,13 +14,13 @@
     // Tab 2: 状态行
     showTitle: true, showOHLC: true, showVolume: true, showIndicatorValue: true, legendCollapsed: false,
     // Tab 3: 坐标与线条
-    auto: true, lock: false, priceOnly: false, reverse: false, mode: 'normal', position: 'right',
+    auto: true, lock: false, priceOnly: false, reverse: false, mode: 'normal', position: 'right', axisWidth: 'auto',
     lastLabel: true, highLow: false, indicatorLabel: false, crosshairLabel: true,
     lastLine: true, grid: false, crosshairLine: true, plus: true,
     top: 10, bottom: 8, rightBars: 10, textSize: 13,
     // Tab 4: 画布与水印
     bgCanvas: '#FFFDEA', watermark: true, watermarkText: '@Trader-D.Aren',
-    watermarkSize: 28, watermarkAlpha: 26, watermarkColor: '#364152', bottomStamp: true,
+    watermarkSize: 28, watermarkAlpha: 8, watermarkColor: '#364152', bottomStamp: true,
   };
   let settings = { ...DEFAULTS };
   try {
@@ -33,11 +33,9 @@
       if (old.bottomStamp !== undefined) saved.bottomStamp = old.bottomStamp;
     }
     settings = { ...DEFAULTS, ...saved };
-    if (saved.watermarkColor === undefined && (saved.watermarkAlpha == null || Number(saved.watermarkAlpha) === 15)) {
-      settings.watermarkAlpha = 26;
-      settings.watermarkColor = '#364152';
-    }
   } catch (_) { /* storage unavailable */ }
+  const clampWidth = width => Math.max(40, Math.min(200, Math.round(width)));
+  settings.axisWidth = Number.isFinite(settings.axisWidth) ? clampWidth(settings.axisWidth) : 'auto';
   const modes = ['normal', 'percentage', 'indexed100', 'log'];
   if (!modes.includes(settings.mode)) settings.mode = 'normal';
   if (!['left', 'right'].includes(settings.position)) settings.position = 'right';
@@ -140,7 +138,7 @@
     if (!wmEl) return;
     wmEl.hidden = !settings.watermark;
     wmEl.style.color = settings.watermarkColor || '#364152';
-    wmEl.style.opacity = String((settings.watermarkAlpha || 26) / 100);
+    wmEl.style.opacity = String((settings.watermarkAlpha ?? 8) / 100);
     wmEl.style.fontSize = (settings.watermarkSize || 28) + 'px';
     const wmTxt = wmEl.querySelector('#watermarkTitle, .watermark-title, .wm-text, [data-wm-text], span');
     if (wmTxt) wmTxt.textContent = settings.watermarkText || '@Trader-D.Aren';
@@ -153,13 +151,13 @@
     const prevRange = { ...axis().getRange() }, record = installed.get(chart);
     const preserveRange = record.applied && record.mode === settings.mode;
     if (settings.mode==='log' && !positiveData()) { settings.mode='normal'; save(); CS.setStatus('当前品种包含非正数值，无法启用对数坐标',true); }
-    const targetName = settings.mode==='indexed100' ? 'tv_indexed100' : 'default';
+    const targetName = settings.mode==='indexed100' ? 'tv_indexed100' : 'tv_price';
     chart.setPaneOptions({ id:'candle_pane', gap:{ top:settings.top/100, bottom:settings.bottom/100 }, axisOptions:{ name:targetName, scrollZoomEnabled:!settings.lock } });
     patchAxis();
     const a = axis(), rec = installed.get(chart);
     a.calcRange = settings.priceOnly || settings.mode==='log' ? rec.rangeWrapper : rec.nativeRange;
     chart.setStyles({
-      yAxis: { type: settings.mode==='indexed100'?'normal':settings.mode, reverse:settings.reverse, position:settings.position, tickText:{ size:settings.textSize } },
+      yAxis: { size:settings.axisWidth, type: settings.mode==='indexed100'?'normal':settings.mode, reverse:settings.reverse, position:settings.position, tickText:{ size:settings.textSize } },
       candle: { priceMark: { show:true, last:{ show:true, text:{ show:settings.lastLabel }, line:{ show:settings.lastLine } }, high:{ show:settings.highLow }, low:{ show:settings.highLow } } },
       indicator: { lastValueMark:{ show:settings.indicatorLabel } },
       grid: { show:settings.grid, horizontal:{ show:settings.grid, color:'#e6e8ef' }, vertical:{ show:settings.grid, color:'#e6e8ef' } },
@@ -204,7 +202,7 @@
     el.setAttribute('role','menu'); el.setAttribute('aria-label',label);
     el.addEventListener('contextmenu',e=>{e.preventDefault();e.stopPropagation();});
     el.addEventListener('keydown',e=>{
-      const items=[...el.querySelectorAll('button')], at=items.indexOf(document.activeElement);
+      const items=[...el.querySelectorAll('button:enabled')], at=items.indexOf(document.activeElement);
       if (['ArrowDown','ArrowUp','Home','End'].includes(e.key)) { e.preventDefault(); const nxt=e.key==='Home'?0:e.key==='End'?items.length-1:(at+(e.key==='ArrowDown'?1:-1)+items.length)%items.length; items[nxt]?.focus(); }
       else if (e.key==='Escape') { e.preventDefault(); dismiss(true); }
       else if (e.key==='Tab') dismiss();
@@ -252,7 +250,9 @@
     clearPlusHide();
     dismiss(); menuTrigger=trigger||chart.getDom('candle_pane','yAxis');
     menu=makeMenu('价格坐标设置');
-    row(menu,'重置价格坐标',reset,undefined,'Alt+0'); separator(menu);
+    row(menu,'重置价格坐标',reset,undefined,'Alt+0');
+    row(menu,'重置价格轴宽度',resetWidth).disabled = settings.axisWidth === 'auto';
+    separator(menu);
     row(menu,'自动(调整数据适于屏幕)',()=>toggle('auto'),axis().getAutoCalcTickFlag());
     row(menu,'锁定价格对K线比例',()=>toggle('lock'),settings.lock);
     row(menu,'仅缩放价格图表',()=>toggle('priceOnly'),settings.priceOnly);
@@ -510,15 +510,19 @@ function axisRect() {
       if (!menu) plus.hidden = true;
     }, 180);
   }
+  function yAxisDom(targetChart, pane) {
+    return targetChart.getDom?.(pane.getId(), 'yAxis') || pane.getYAxisWidget?.()?.getContainer?.();
+  }
+
   function findHitYAxisPane(targetChart, e) {
-    if (!targetChart) return null;
+    if (!targetChart || e.target?.closest?.('.tv-axis-plus-btn')) return null;
     const panes = targetChart.getAllDrawPanes?.() || [];
     for (const p of panes) {
       if (!p || p.getId?.() === 'xAxis' || !p.getYAxisWidget?.()) continue;
-      const dom = targetChart.getDom?.(p.getId(), 'yAxis') || p.getYAxisWidget()?.getContainer?.();
+      const dom = yAxisDom(targetChart, p);
       const rect = dom?.getBoundingClientRect?.();
       if (!rect || rect.width <= 0 || rect.height <= 0) continue;
-      if (inRect(e, rect)) return { pane: p, rect, axis: p.getAxisComponent?.() };
+      if (inRect(e, rect)) return { pane: p, rect, dom, axis: p.getAxisComponent?.() };
     }
     return null;
   }
@@ -594,6 +598,94 @@ function axisRect() {
     });
   }
 
+  function attachYAxisDrag(targetChart) {
+    const container = targetChart?.getDom?.() || targetChart?.getContainer?.();
+    if (!container) return;
+    const syncTouchAction = () => {
+      for (const pane of targetChart.getAllDrawPanes?.() || []) {
+        const dom = yAxisDom(targetChart, pane);
+        if (dom) dom.style.touchAction = 'none';
+      }
+    };
+    syncTouchAction();
+    // Indicator panes can be added after the chart is attached.
+    new MutationObserver(syncTouchAction).observe(container, { childList: true });
+
+    container.addEventListener('mousedown', e => {
+      if (e.button === 0 && findHitYAxisPane(targetChart, e)) {
+        // Block KLineChart's own mouse scaling while leaving native dblclick intact.
+        e.preventDefault();
+        e.stopPropagation();
+      }
+    }, true);
+    container.addEventListener('touchstart', e => {
+      const touch = e.changedTouches[0];
+      if (!e.target.closest?.('.tv-axis-plus-btn') && touch && findHitYAxisPane(targetChart, touch)) e.stopPropagation();
+    }, { passive: true, capture: true });
+
+    let drag;
+    container.addEventListener('pointerdown', e => {
+      if (drag || !e.isPrimary || e.button !== 0) return;
+      const hit = findHitYAxisPane(targetChart, e);
+      if (!hit?.axis) return;
+      const { axis, pane, rect, dom } = hit;
+      const canDrag = () => axis.getScrollZoomEnabled?.() !== false &&
+        !(pane.getId() === 'candle_pane' && settings.lock);
+      if (!canDrag()) return;
+      const range = axis.getRange?.();
+      if (!range || !Number.isFinite(range.from) || !Number.isFinite(range.to) || !Number.isFinite(range.range) || range.range <= 0) return;
+      const initial = { ...range }, startY = e.clientY, pointerId = e.pointerId;
+      const center = (initial.from + initial.to) / 2;
+      const isLog = axis.getType?.() === 'log';
+      const dir = axis.isReverse?.() ? -1 : 1;
+      const events = new AbortController(), { signal } = events;
+      let active = false;
+      drag = events;
+
+      const stop = () => {
+        events.abort();
+        drag = null;
+        if (dom.hasPointerCapture(pointerId)) dom.releasePointerCapture(pointerId);
+      };
+      window.addEventListener('pointermove', move => {
+        if (move.pointerId !== pointerId) return;
+        if (!dom.isConnected || !canDrag() || (move.pointerType === 'mouse' && !(move.buttons & 1))) { stop(); return; }
+        const dy = move.clientY - startY;
+        if (!active) {
+          if (Math.abs(dy) < 3) return;
+          active = true;
+          dom.setPointerCapture(pointerId);
+        }
+        move.preventDefault();
+        move.stopPropagation();
+        let from, to;
+        if (move.shiftKey) {
+          let shift = dir * dy / rect.height * initial.range;
+          if (isLog) {
+            if (initial.range > 24) return;
+            shift = Math.max(-12 - initial.from, Math.min(12 - initial.to, shift));
+          }
+          from = initial.from + shift;
+          to = initial.to + shift;
+        } else {
+          const minRange = isLog ? 1e-5 : Math.max(1e-9, Math.abs(center) * 1e-7);
+          const span = Math.max(minRange, Math.min(isLog ? 24 : 1e12, initial.range * Math.exp(dy * 0.0055)));
+          from = isLog ? Math.max(-12, Math.min(12 - span, center - span / 2)) : center - span / 2;
+          to = from + span;
+        }
+        const realFrom = axis.convertToRealValue(from), realTo = axis.convertToRealValue(to);
+        if (!Number.isFinite(realFrom) || !Number.isFinite(realTo) || realTo <= realFrom) return;
+        axis.setRange({ from, to, range: to - from, realFrom, realTo, realRange: realTo - realFrom });
+        targetChart.adjustPaneViewport(false, true, true, true);
+        if (targetChart === chart) CS.updateChartLayout?.();
+      }, { signal, capture: true, passive: false });
+      const finish = event => { if (event.pointerId === pointerId) stop(); };
+      window.addEventListener('pointerup', finish, { signal, capture: true });
+      window.addEventListener('pointercancel', finish, { signal, capture: true });
+      window.addEventListener('blur', stop, { signal });
+    }, true);
+  }
+
   const wheelInstalled = new WeakSet();
   function attachYAxisWheel(targetChart) {
     attachMainVerticalDrag(targetChart);
@@ -601,6 +693,7 @@ function axisRect() {
     const container = targetChart.getContainer?.();
     if (!container) return;
     wheelInstalled.add(targetChart);
+    attachYAxisDrag(targetChart);
     container.addEventListener('wheel', e => {
       if (e.ctrlKey || e.metaKey) return;
       const hit = findHitYAxisPane(targetChart, e);
@@ -656,18 +749,81 @@ function axisRect() {
     container.addEventListener('dblclick', e => {
       const hit = findHitYAxisPane(targetChart, e);
       if (!hit || !hit.axis) return;
-      e.preventDefault(); e.stopPropagation();
       if (targetChart === chart && hit.pane.getId?.() === 'candle_pane') reset();
       else { hit.axis.setAutoCalcTickFlag?.(true); targetChart.adjustPaneViewport(false, true, true, true); }
     }, true);
   }
+  function resetWidth() {
+    settings.axisWidth = 'auto';
+    chart.setStyles({ yAxis: { size:'auto' } });
+    save();
+  }
+
+  // A sibling of #chart keeps the chart's capture handlers outside the event path.
+  let handle, dragWidth;
+  function layoutHandle() {
+    if (!handle || !chart) return;
+    const rect = axisRect();
+    handle.hidden = !rect?.width || !rect.height;
+    if (handle.hidden) return;
+    const stage = handle.parentElement.getBoundingClientRect();
+    const edge = settings.position === 'right' ? rect.left : rect.right;
+    const bottom = chart.getDom('x_axis_pane').getBoundingClientRect().top;
+    handle.style.left = (edge - stage.left - 3) + 'px';
+    handle.style.top = (rect.top - stage.top) + 'px';
+    handle.style.height = Math.max(0, bottom - rect.top) + 'px';
+  }
+  function mountHandle() {
+    if (handle) return;
+    handle = document.createElement('div');
+    handle.className = 'tv-axis-resize';
+    handle.title = '拖动调整价格轴宽度，双击恢复自动宽度';
+    document.getElementById('chartStage').append(handle);
+    handle.addEventListener('pointerenter', schedulePlusHide);
+    handle.addEventListener('pointerdown', e => {
+      if (e.button !== 0 || !e.isPrimary || dragWidth) return;
+      dismiss();
+      if (plus) plus.hidden = true;
+      handle.setPointerCapture(e.pointerId);
+      dragWidth = { id:e.pointerId, x:e.clientX, width:axisRect().width };
+      handle.classList.add('active');
+    });
+    handle.addEventListener('pointermove', e => {
+      if (dragWidth?.id !== e.pointerId) return;
+      const delta = (e.clientX - dragWidth.x) * (settings.position === 'left' ? 1 : -1);
+      if (!delta && !dragWidth.changed) return;
+      const size = clampWidth(dragWidth.width + delta);
+      if (size === settings.axisWidth) return;
+      dragWidth.changed = true;
+      settings.axisWidth = size;
+      chart.setStyles({ yAxis: { size } });
+    });
+    handle.addEventListener('lostpointercapture', e => {
+      if (dragWidth?.id !== e.pointerId) return;
+      if (dragWidth.changed) save();
+      dragWidth = null;
+      handle.classList.remove('active');
+    });
+    handle.addEventListener('dblclick', resetWidth);
+    handle.addEventListener('contextmenu', e => { e.preventDefault(); e.stopPropagation(); });
+    handle.addEventListener('wheel', e => e.preventDefault(), { passive:false });
+  }
+
   function attach(target) {
+    if (chart !== target && dragWidth) {
+      if (dragWidth.changed) save();
+      handle.releasePointerCapture(dragWidth.id);
+      dragWidth = null;
+      handle.classList.remove('active');
+    }
     chart = target; dismiss();
+    mountHandle();
     attachYAxisWheel(target);
     clearPlusHide();
     if (plus) plus.hidden = true;
     if (!installed.has(target)) {
       installed.set(target, {});
+      target.subscribeAction('onDataReady', scheduleBadge);
       target.subscribeAction('onZoom',()=>{
         if (chart!==target || !settings.lock) return;
         const a=axis(), range=a.getRange(), space=target.getBarSpace();
@@ -679,8 +835,59 @@ function axisRect() {
     }
     apply();
   }
-  klinecharts.registerYAxis({ name:'tv_indexed100', createTicks:({defaultTicks})=>defaultTicks.map(t=>({...t,text:(Number(t.value)/baseClose()*100).toFixed(2)})) });
-  CS.priceAxis = { attach, attachWheel: attachYAxisWheel, applyCrosshair, showWatermark:()=>settings.watermark, showBottomStamp:()=>settings.bottomStamp };
+  // Match the library's clamped last-price label, including off-screen prices.
+  function labelLayout() {
+    const close = chart?.getDataList().at(-1)?.close;
+    if (!Number.isFinite(close)) return null;
+    const y = axis().convertToNicePixel(close);
+    const height = chart.getSize('candle_pane','yAxis').height;
+    const text = chart.getStyles().candle.priceMark.last.text;
+    const half = Math.ceil((text.size + text.paddingTop + text.paddingBottom) / 2);
+    const badgeHeight = installed.get(chart).badgeHeight || 22;
+    // Move above the price if there is no space below it.
+    const badgeTop = y + 22 + badgeHeight <= height ? y + 22 : Math.max(0, y - half - badgeHeight);
+    return { y, half, badgeTop };
+  }
+  function coveredTicks(ticks, record) {
+    const pos = labelLayout();
+    if (!pos || (!settings.lastLabel && !record.badgeHeight)) return [];
+    let top = settings.lastLabel ? pos.y - pos.half : pos.badgeTop;
+    let bottom = settings.lastLabel ? pos.y + pos.half : pos.badgeTop;
+    if (record.badgeHeight) {
+      top = Math.min(top, pos.badgeTop);
+      bottom = Math.max(bottom, pos.badgeTop + record.badgeHeight);
+    }
+    // Tick coordinates are text centres. Include glyph height to avoid partial digits.
+    const pad = 2 + Math.ceil(settings.textSize / 2);
+    return ticks.filter(t => t.coord >= top - pad && t.coord <= bottom + pad);
+  }
+  let badgeFrame;
+  function createTicks({defaultTicks}) {
+    const record = installed.get(chart);
+    record.ticks = defaultTicks;
+    record.covered = coveredTicks(defaultTicks, record);
+    scheduleBadge();
+    return defaultTicks.filter(t => !record.covered.includes(t));
+  }
+  function scheduleBadge() {
+    if (!badgeFrame) badgeFrame = requestAnimationFrame(() => {
+      badgeFrame = 0;
+      CS.updateCountdownBadge?.();
+    });
+  }
+  function syncCountdown(target, height) {
+    if (!target || target !== chart) return;
+    const record = installed.get(target);
+    record.badgeHeight = height;
+    if (!record.ticks) return;
+    const next = coveredTicks(record.ticks, record);
+    if (next.length === record.covered.length && next.every((t,i) => t === record.covered[i])) return;
+    axis().buildTicks(true);
+    chart.updatePane(4, 'candle_pane');
+  }
+  klinecharts.registerYAxis({ name:'tv_price', createTicks });
+  klinecharts.registerYAxis({ name:'tv_indexed100', createTicks:args=>createTicks(args).map(t=>({...t,text:(Number(t.value)/baseClose()*100).toFixed(2)})) });
+  CS.priceAxis = { layoutHandle, labelLayout, syncCountdown, attach, attachWheel: attachYAxisWheel, applyCrosshair, showWatermark:()=>settings.watermark, showBottomStamp:()=>settings.bottomStamp };
   CS.getChartSettings  = () => ({ ...settings });
   CS.openChartSettings = (tab) => openChartSettings(null, tab);
   // Override app.js applyChartSettings with the full version
@@ -692,8 +899,9 @@ function axisRect() {
     plus.hidden=true; plus.setAttribute('aria-label','价格操作'); plus.setAttribute('aria-haspopup','menu'); document.body.append(plus);
     plus.addEventListener('click',e=>{ e.stopPropagation(); const r=plus.getBoundingClientRect(); if (Number.isFinite(capturedPrice)) openPriceMenu(r.left,r.bottom,capturedPrice,plus); });
     const stage = document.getElementById('chartStage') || document.getElementById('chart');
-    stage?.addEventListener('contextmenu',e=>{ if (e.target.closest('.tv-fav-bar') || !hitAxis(e)) return; e.preventDefault(); e.stopPropagation(); openMenu(e.clientX,e.clientY); },true);
+    stage?.addEventListener('contextmenu',e=>{ if (e.target === handle || e.target.closest('.tv-fav-bar') || !hitAxis(e)) return; e.preventDefault(); e.stopPropagation(); openMenu(e.clientX,e.clientY); },true);
     document.addEventListener('pointermove', e => {
+      if (e.target === handle || dragWidth) return;
       if (menu || submenu) { clearPlusHide(); return; }
       const r = axisRect();
       if (!settings.plus || !hitAxisOrPlus(e, r)) { schedulePlusHide(); return; }
@@ -702,7 +910,7 @@ function axisRect() {
       capturedPrice = axis().convertFromPixel(e.clientY - r.top);
       plus.hidden = false;
       const plusW = plus.offsetWidth || 22;
-      const plusL = settings.position === 'right' ? r.left - plusW + 2 : r.right - 2;
+      const plusL = settings.position === 'right' ? r.left - plusW - 3 : r.right + 3;
       plus.style.left = plusL + 'px';
       plus.style.top = Math.max(r.top, Math.min(e.clientY - plus.offsetHeight / 2, r.bottom - plus.offsetHeight)) + 'px';
       plus.title = '价格 ' + priceText(capturedPrice);

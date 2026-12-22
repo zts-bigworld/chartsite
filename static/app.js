@@ -3,6 +3,7 @@
   'use strict';
 
   const DEFAULT_INTERVALS = ['15m', '30m', '1h', '2h', '4h', '1d', '2d', '3d', '5d', '8d', '13d', '1w', '2w', '1M', '3M', '1y'];
+  const COMMON_INTERVALS = ['1m', '5m', '15m', '30m', '1h', '4h', '1d', '1w', '1M'];
   const CUSTOM_INTERVALS_KEY = 'chartsite.customIntervals.v1';
   const IV_PINNED_KEY = 'chartsite.intervalPopoverPinned.v1';
   const IV_POS_KEY = 'chartsite.intervalPopoverPos.v1';
@@ -10,6 +11,7 @@
   const resolveSymbolAlias = symbol => SYMBOL_ALIASES[symbol] || symbol;
   let intervalPopoverPinned = readStored(IV_PINNED_KEY, false) === true;
   let intervalPopoverPos = readStored(IV_POS_KEY, null);
+  let zenIntervalPopoverPos = null;
 
   const INTERVAL_BOUNDS = {
     m: [1, 1440],
@@ -216,7 +218,7 @@
   }
   /* ---- end Timezone Bus ---- */
 
-  const CHART_FONT = 'Arial, "Noto Sans CJK SC", "Microsoft YaHei", sans-serif';
+  const CHART_FONT = 'Arial, "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", "Source Han Sans SC", "Microsoft YaHei", sans-serif';
 
   const STYLES = {
     grid: {
@@ -241,7 +243,7 @@
         last: {
           show: true, upColor: '#087963', downColor: '#ba263c', noChangeColor: '#5d606b',
           line: { show: true, style: 'dashed', size: 1, dashedValue: [4, 4] },
-          text: { show: true, color: '#ffffff', size: 13, weight: 700, family: CHART_FONT },
+          text: { show: true, color: '#ffffff', size: 13, weight: 700, family: CHART_FONT, paddingTop: 6, paddingBottom: 6, borderRadius: 0 },
         },
       },
       tooltip: { showRule: 'none', showType: 'standard', text: { color: '#131722', size: 13, weight: 600, family: CHART_FONT } },
@@ -300,6 +302,8 @@
     const pane = chart.getDom('candle_pane', 'main');
     if (!pane || !item) return;
     const bounds = pane.getBoundingClientRect();
+    window.ChartSite?.priceAxis?.layoutHandle();
+    window.ChartSite?.clampFavPosition?.();
     $('chartStage').style.setProperty('--chart-axis-width', Math.ceil(chart.getDom('candle_pane', 'yAxis')?.getBoundingClientRect().width || 0) + 'px');
     const container = $('chart').parentElement.getBoundingClientRect();
     Object.assign($('chartWatermark').style, {
@@ -308,7 +312,7 @@
     });
     const wmEl = $('chartWatermark');
     wmEl.style.color = _csSettings.watermarkColor || '#364152';
-    wmEl.style.opacity = String((_csSettings.watermarkAlpha || 26) / 100);
+    wmEl.style.opacity = String((_csSettings.watermarkAlpha ?? 8) / 100);
     wmEl.style.fontSize = (_csSettings.watermarkSize || 28) + 'px';
     const wmTxt = wmEl.querySelector('.watermark-title, #watermarkTitle, .wm-text, [data-wm-text]');
     if (wmTxt) wmTxt.textContent = _csSettings.watermarkText || '@Trader-D.Aren';
@@ -372,9 +376,8 @@
       if (pane && container) {
         const paneBounds = pane.getBoundingClientRect();
         const containerBounds = container.getBoundingClientRect();
-        const axisWidth = Math.ceil(state.chart.getDom('candle_pane', 'yAxis')?.getBoundingClientRect().width || 0);
         stampEl.style.left = (paneBounds.left - containerBounds.left) + 'px';
-        stampEl.style.width = (paneBounds.width - axisWidth) + 'px';
+        stampEl.style.width = paneBounds.width + 'px';
       }
     }
   }
@@ -625,9 +628,23 @@
     if (o.lock) out.lock = true;
     if (o.visible === false) out.visible = false;
     if (o.mode && o.mode !== 'normal') out.mode = o.mode;
+    if (Number.isFinite(o.zLevel) && o.zLevel !== 0) out.zLevel = o.zLevel;
     if (o.styles && Object.keys(o.styles).length) out.styles = JSON.parse(JSON.stringify(o.styles));
     if (o.extendData !== undefined) out.extendData = JSON.parse(JSON.stringify(o.extendData));
     return out;
+  }
+
+  function clearRemovedOverlayInteraction(chart, overlay) {
+    const id = overlay.id;
+    const store = chart.getChartStore?.()?.getOverlayStore?.();
+    const empty = { paneId: '', instance: null, figureType: 0, figureKey: '', figureIndex: -1, attrsIndex: -1 };
+    if (store?._pressedInstanceInfo?.instance?.id === id) store.setPressedInstanceInfo?.(empty);
+    if (store?._hoverInstanceInfo?.instance?.id === id) store.setHoverInstanceInfo?.(empty);
+    if (store?._clickInstanceInfo?.instance?.id === id) store.setClickInstanceInfo?.(empty);
+    if (state.selectedOverlay === id) {
+      state.selectedOverlay = null;
+      emitEvent('overlayDeselected', { overlay });
+    }
   }
 
   // v9 drawing events belong to each overlay, rather than subscribeAction.
@@ -647,10 +664,10 @@
       emitEvent(isExisting ? 'overlayChanged' : 'overlayDrawEnd', { overlay });
     };
     return {
-      onSelected: ({ overlay }) => {
+      onSelected: ({ overlay, programmatic = false }) => {
         if (isTransientOverlay(overlay)) return;
         state.selectedOverlay = overlay.id;
-        emitEvent('overlaySelected', { overlay });
+        emitEvent('overlaySelected', { overlay, programmatic });
       },
       onDeselected: ({ overlay }) => {
         if (!overlay || state.selectedOverlay === overlay.id) state.selectedOverlay = null;
@@ -664,15 +681,20 @@
       onDrawEnd: upsert,
       onPressedMoveEnd: upsert,
       onRemoved: ({ overlay }) => {
-        if (state.chart !== chart || !state.ready) return;
+        if (state.chart !== chart) return;
+        if (!state.ready) {
+          clearRemovedOverlayInteraction(chart, overlay);
+          return;
+        }
         if (isTransientOverlay(overlay)) {
+          clearRemovedOverlayInteraction(chart, overlay);
           emitEvent('transientRemoved', { overlay });
           return;
         }
         pushDrawingUndo();
         state.overlays = state.overlays.filter((x) => x.id !== overlay.id);
         mappedPointSnapshots.delete(overlay.id);
-        if (state.selectedOverlay === overlay.id) state.selectedOverlay = null;
+        clearRemovedOverlayInteraction(chart, overlay);
         scheduleSave();
         emitEvent('overlayRemoved', { overlay });
       },
@@ -717,6 +739,7 @@
           mode: ov.mode || 'normal',
           ...overlayEvents(chart),
         };
+        if (Number.isFinite(ov.zLevel)) spec.zLevel = ov.zLevel;
         if (ov.styles) spec.styles = JSON.parse(JSON.stringify(ov.styles));
         if (ov.extendData !== undefined) spec.extendData = JSON.parse(JSON.stringify(ov.extendData));
         const create = points => {
@@ -761,27 +784,43 @@
     pin.setAttribute('aria-label', intervalPopoverPinned ? '取消固定周期面板' : '固定在界面');
   }
 
-  function positionIntervalPopover(pos = intervalPopoverPos) {
+  function intervalPopoverAnchor() {
+    return document.body.classList.contains('zen-mode')
+      ? $('zenIntervalMoreBtn') : $('intervals').querySelector('.iv-add');
+  }
+
+  function positionIntervalPopover(pos, anchor = intervalPopoverAnchor()) {
     const pop = $('intervalPopover');
-    const rect = $('intervals').querySelector('.iv-add')?.getBoundingClientRect();
-    const left = Number.isFinite(pos?.left) ? pos.left : rect?.left || 8;
-    const top = Number.isFinite(pos?.top) ? pos.top : (rect?.bottom || 0) + 6;
+    const zen = document.body.classList.contains('zen-mode');
+    pos ??= zen ? zenIntervalPopoverPos : intervalPopoverPos;
+    const rect = anchor?.getBoundingClientRect();
+    const anchorTop = (rect?.bottom || 0) + 6;
+    if (zen) pop.style.setProperty('--zen-interval-popover-top', `${anchorTop}px`);
+    const anchorLeft = rect && (zen ? rect.right - pop.offsetWidth : rect.left);
+    const left = Number.isFinite(pos?.left) ? pos.left : anchorLeft ?? 8;
+    const top = Number.isFinite(pos?.top) ? pos.top : anchorTop;
     pop.style.left = `${Math.max(8, Math.min(left, window.innerWidth - pop.offsetWidth - 8))}px`;
     pop.style.top = `${Math.max(8, Math.min(top, window.innerHeight - pop.offsetHeight - 8))}px`;
   }
 
-  function openIntervalPopover(anchor, focusInput = true) {
+  function syncIntervalPopoverToggles() {
+    const expanded = !$('intervalPopover').hidden;
+    for (const button of [$('intervals').querySelector('.iv-add'), $('zenIntervalMoreBtn')]) {
+      if (!button) continue;
+      button.classList.toggle('on', expanded);
+      button.setAttribute('aria-expanded', String(expanded));
+    }
+  }
+
+  function openIntervalPopover(anchor = intervalPopoverAnchor(), focusInput = true) {
     const pop = $('intervalPopover');
     $('customIvError').hidden = true;
     renderCustomIntervalList();
     renderPresetIntervals();
     updateIntervalPopoverPin();
     pop.hidden = false;
-    positionIntervalPopover();
-    if (anchor) {
-      anchor.classList.add('on');
-      anchor.setAttribute('aria-expanded', 'true');
-    }
+    positionIntervalPopover(undefined, anchor);
+    syncIntervalPopoverToggles();
     if (focusInput) {
       $('customIvCount').focus();
       $('customIvCount').select();
@@ -791,11 +830,8 @@
   function closeIntervalPopover() {
     $('intervalPopover').hidden = true;
     $('customIvError').hidden = true;
-    const addBtn = $('intervals').querySelector('.iv-add');
-    if (addBtn) {
-      addBtn.classList.remove('on');
-      addBtn.setAttribute('aria-expanded', 'false');
-    }
+    zenIntervalPopoverPos = null;
+    syncIntervalPopoverToggles();
   }
 
   function renderCustomIntervalList() {
@@ -872,8 +908,13 @@
     const endDrag = ev => {
       if (!drag || ev.pointerId !== drag.id) return;
       const pop = $('intervalPopover');
-      intervalPopoverPos = { left: parseFloat(pop.style.left), top: parseFloat(pop.style.top) };
-      storeSetting(IV_POS_KEY, intervalPopoverPos);
+      const pos = { left: parseFloat(pop.style.left), top: parseFloat(pop.style.top) };
+      if (document.body.classList.contains('zen-mode')) {
+        zenIntervalPopoverPos = pos;
+      } else {
+        intervalPopoverPos = pos;
+        storeSetting(IV_POS_KEY, pos);
+      }
       drag = null;
       if (head.hasPointerCapture(ev.pointerId)) head.releasePointerCapture(ev.pointerId);
     };
@@ -939,7 +980,7 @@
     document.addEventListener('click', (ev) => {
       const pop = $('intervalPopover');
       if (pop.hidden || intervalPopoverPinned) return;
-      if (pop.contains(ev.target) || ev.target.closest('.iv-add')) return;
+      if (pop.contains(ev.target) || ev.target.closest('.iv-add, #zenIntervalMoreBtn')) return;
       closeIntervalPopover();
     });
 
@@ -1215,6 +1256,24 @@
     return state.symbols.find((s) => s.symbol === state.symbol);
   }
 
+  function getPinnedIntervals() {
+    return Array.isArray(state.pinnedIntervals) ? state.pinnedIntervals.filter(iv => parseInterval(iv)) : [];
+  }
+
+  function getSupportedIntervals(intervals = [...DEFAULT_INTERVALS, ...COMMON_INTERVALS, ...getPinnedIntervals(), ...state.customIntervals, state.interval]) {
+    const sym = currentSymbol();
+    return [...new Set(intervals)].filter(iv => supportsInterval(sym, iv))
+      .sort((a, b) => intervalApproxMs(a) - intervalApproxMs(b));
+  }
+
+  function stepInterval(direction) {
+    const current = intervalApproxMs(state.interval);
+    const intervals = getSupportedIntervals([...COMMON_INTERVALS, ...getPinnedIntervals()]);
+    if (direction < 0) intervals.reverse();
+    const next = intervals.find(iv => direction * (intervalApproxMs(iv) - current) > 0);
+    if (next) return setIntervalValue(next);
+  }
+
   function updateResearchLink(item) {
     const link = $('researchLink');
     link.href = item ? '/research/?stock=' + encodeURIComponent(item.symbol) : '/research/';
@@ -1240,13 +1299,11 @@
     box.replaceChildren();
     const sym = currentSymbol();
     if (!sym) return;
-    const pins = Array.isArray(state.pinnedIntervals) ? state.pinnedIntervals : [];
-    const visible = [...pins];
+    const visible = getPinnedIntervals();
     if (!visible.includes(state.interval)) visible.push(state.interval);
     const strip = document.createElement('div');
     strip.className = 'iv-pin-strip';
     for (const iv of visible) {
-      if (!parseInterval(iv)) continue;
       const b = document.createElement('button');
       b.textContent = formatIntervalLabel(iv); b.title = iv;
       b.className = iv === state.interval ? 'on' : '';
@@ -1257,10 +1314,10 @@
     const add = document.createElement('button');
     add.className = 'iv-add'; add.title = '全部周期与自定义（支持固定面板）';
     add.innerHTML = icon('chevron'); add.setAttribute('aria-label', add.title);
-    add.classList.toggle('on', !$('intervalPopover').hidden);
-    add.setAttribute('aria-expanded', String(!$('intervalPopover').hidden));
     add.onclick = e => { e.stopPropagation(); toggleIntervalPopover(add); };
     box.append(strip, add);
+    syncIntervalPopoverToggles();
+    emitEvent('intervalsChanged');
     if (!$('intervalPopover').hidden) {
       renderPresetIntervals();
       positionIntervalPopover();
@@ -1418,7 +1475,8 @@
 
   function setStatus(text, isErr) {
     const el = $('status');
-    el.textContent = text;
+    el.title = text;
+    el.textContent = isErr ? text.replace(/^(?:[\d,]+\s*根(?:K线)?|无数据)\s*·\s*/, '') : text;
     el.className = isErr ? 'status err' : 'status';
   }
 
@@ -2097,7 +2155,7 @@
     top: 10, bottom: 8, rightBars: 10, textSize: 13,
     // Tab 4: 画布与水印
     bgCanvas: '#FFFDEA', watermark: true, watermarkText: '@Trader-D.Aren',
-    watermarkSize: 28, watermarkAlpha: 26, watermarkColor: '#364152', bottomStamp: true,
+    watermarkSize: 28, watermarkAlpha: 8, watermarkColor: '#364152', bottomStamp: true,
   };
   let _csSettings = { ...CS_SETTINGS_DEFAULTS };
   try {
@@ -2109,10 +2167,6 @@
       if (oldSaved.bottomStamp !== undefined) saved.bottomStamp = oldSaved.bottomStamp;
     }
     _csSettings = { ...CS_SETTINGS_DEFAULTS, ...saved };
-    if (saved.watermarkColor === undefined && (saved.watermarkAlpha == null || Number(saved.watermarkAlpha) === 15)) {
-      _csSettings.watermarkAlpha = 26;
-      _csSettings.watermarkColor = '#364152';
-    }
   } catch (_) {}
 
   function saveCSSettings() { try { localStorage.setItem(CS_SETTINGS_KEY, JSON.stringify(_csSettings)); } catch (_) {} }
@@ -2139,7 +2193,7 @@
     if (wmEl) {
       wmEl.hidden = !_csSettings.watermark;
       wmEl.style.color = _csSettings.watermarkColor || '#364152';
-      wmEl.style.opacity = String((_csSettings.watermarkAlpha || 26) / 100);
+      wmEl.style.opacity = String((_csSettings.watermarkAlpha ?? 8) / 100);
       wmEl.style.fontSize = (_csSettings.watermarkSize || 28) + 'px';
       const wmTxt = wmEl.querySelector('.watermark-title, #watermarkTitle, .wm-text, [data-wm-text]');
       if (wmTxt) wmTxt.textContent = _csSettings.watermarkText || '@Trader-D.Aren';
@@ -2210,11 +2264,42 @@
       }
       return true;
     },
+    selectOverlay: (id) => {
+      const chart = state.chart, inst = chart?.getOverlayById(id);
+      if (!inst || isTransientOverlay(inst)) return false;
+      const store = chart.getChartStore?.()?.getOverlayStore?.();
+      const wasSelected = state.selectedOverlay === id;
+      store?.setClickInstanceInfo?.({
+        paneId: inst.paneId || 'candle_pane', instance: inst,
+        figureType: 2, figureKey: '', figureIndex: -1, attrsIndex: -1,
+      }, { programmatic: true });
+      // The store calls onSelected when changing the clicked instance.
+      if (wasSelected || state.selectedOverlay !== id) {
+        state.selectedOverlay = id;
+        emitEvent('overlaySelected', { overlay: inst, programmatic: true });
+      }
+      return true;
+    },
+    bringToFront: (id) => {
+      const maxZ = Math.max(0, ...state.overlays.map(x => Number(x.zLevel) || 0));
+      return window.ChartSite.updateOverlay(id, { zLevel: maxZ + 1 });
+    },
+    sendToBack: (id) => {
+      const minZ = Math.min(0, ...state.overlays.map(x => Number(x.zLevel) || 0));
+      return window.ChartSite.updateOverlay(id, { zLevel: minZ - 1 });
+    },
+    cloneOverlay: (id) => {
+      const inst = state.chart?.getOverlayById(id);
+      if (!inst || isTransientOverlay(inst)) return null;
+      const { name, points, styles, extendData, mode } = strip(inst);
+      return window.ChartSite.addOverlayProgrammatic({ name, points, styles, extendData, mode });
+    },
     removeOverlayById: (id) => {
       if (!state.ready || !state.chart || !id) return false;
-      const prev = state.chart.getOverlayById(id);
+      const chart = state.chart, prev = chart.getOverlayById(id);
       if (!prev || isTransientOverlay(prev)) return false;
-      state.chart.removeOverlay(id);
+      chart.removeOverlay(id);
+      clearRemovedOverlayInteraction(chart, prev);
       return true;
     },
     setAllOverlaysLock: (locked) => {
@@ -2240,6 +2325,8 @@
     getMarketLabel: m => MARKETS[m] || m,
     getTotalCatalogCount: () => state.totalCatalogCount || state.symbols.length,
     setInterval:setIntervalValue, reload, api, pushDrawingUndo, restoreOverlays,
+    getPinnedIntervals, getSupportedIntervals, formatIntervalLabel, stepInterval,
+    toggleIntervalPopover, closeIntervalPopover,
     getOverlayEvents:overlayEvents,
     setOverlays: arr => { state.overlays = (arr || []).map(strip); },
     scheduleSave, setStatus,
@@ -2288,7 +2375,7 @@
     renderIntervals();
     $('symbol').onchange = (ev) => chooseSymbol(ev.target.value);
     await reload();
-    if (intervalPopoverPinned) openIntervalPopover($('intervals').querySelector('.iv-add'), false);
+    if (intervalPopoverPinned) openIntervalPopover(undefined, false);
     window.addEventListener('resize', () => state.chart && state.chart.resize());
   }
 

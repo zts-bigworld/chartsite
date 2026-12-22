@@ -162,13 +162,33 @@
     const text = typeof raw === 'object' ? raw?.content : raw;
     if (text == null || !String(text).trim()) return null;
     return {
-      type: 'text', ignoreEvent: true,
+      type: 'text',
       attrs: { x, y, text: String(text), align: ext.textAlignH || 'center', baseline: ext.textAlignV || 'middle' },
       styles: {
         style: 'fill', color: ext.textColor || raw?.color || st.color,
         size: ext.fontSize || raw?.size || 12, weight: ext.bold || raw?.bold ? '700' : '400',
       },
     };
+  }
+
+  function rectOutline({ x, y, width, height }, styles) {
+    return { type: 'line', attrs: { coordinates: [
+      { x, y }, { x: x + width, y }, { x: x + width, y: y + height }, { x, y: y + height }, { x, y },
+    ] }, styles };
+  }
+
+  function shadedRect(attrs, color, border) {
+    const figs = [];
+    if (color) figs.push({ type: 'rect', ignoreEvent: true, attrs, styles: { style: 'fill', color } });
+    figs.push(rectOutline(attrs, border));
+    return figs;
+  }
+
+  function shadedPolygon(coordinates, color, border) {
+    const figs = [];
+    if (color) figs.push({ type: 'polygon', ignoreEvent: true, attrs: { coordinates }, styles: { style: 'fill', color } });
+    figs.push({ type: 'line', attrs: { coordinates: [...coordinates, coordinates[0]] }, styles: border });
+    return figs;
   }
 
   function formatPrice(val, precision) {
@@ -259,21 +279,7 @@
       const right = r.x + r.width;
       if (ext.extend === 'left' || ext.extend === 'both') r.x = Math.min(0, r.x);
       r.width = (ext.extend === 'right' || ext.extend === 'both' ? Math.max(bounding.width, right) : right) - r.x;
-      const figs = [
-        {
-          type: 'rect',
-          attrs: r,
-          styles: {
-            style: ext.showBackground !== false ? 'stroke_fill' : 'stroke',
-            color: st.fillColor,
-            borderColor: st.color,
-            borderSize: st.lineWidth,
-            borderStyle: st.kfStyle,
-            borderDashedValue: st.dashedValue,
-            borderRadius: 0,
-          },
-        },
-      ];
+      const figs = shadedRect(r, ext.showBackground !== false ? st.fillColor : null, lineStyleObj(st));
       if (ext.showMidline) {
         const midStyle = ext.midlineStyle || 'dashed';
         const y = r.y + r.height / 2;
@@ -301,20 +307,7 @@
       if (coordinates.length === 2) {
         return [{ type: 'line', attrs: { coordinates }, styles: lineStyleObj(st) }];
       }
-      const figs = [
-        {
-          type: 'polygon',
-          attrs: { coordinates: coordinates.slice(0, 3) },
-          styles: {
-            style: st.ext.showBackground !== false ? 'stroke_fill' : 'stroke',
-            color: st.fillColor,
-            borderColor: st.color,
-            borderSize: st.lineWidth,
-            borderStyle: st.kfStyle,
-            borderDashedValue: st.dashedValue,
-          },
-        },
-      ];
+      const figs = shadedPolygon(coordinates.slice(0, 3), st.ext.showBackground !== false ? st.fillColor : null, lineStyleObj(st));
       const label = shapeText(st, (coordinates[0].x + coordinates[1].x + coordinates[2].x) / 3, (coordinates[0].y + coordinates[1].y + coordinates[2].y) / 3);
       if (label) figs.push(label);
       return figs;
@@ -330,22 +323,14 @@
     createPointFigures: ({ coordinates, overlay }) => {
       if (coordinates.length < 2) return [];
       const st = resolveStyle(overlay);
-      const r = Math.max(4, Math.hypot(coordinates[1].x - coordinates[0].x, coordinates[1].y - coordinates[0].y));
-      const figs = [
-        {
-          type: 'circle',
-          attrs: { x: coordinates[0].x, y: coordinates[0].y, r },
-          styles: {
-            style: st.ext.showBackground !== false ? 'stroke_fill' : 'stroke',
-            color: st.fillColor,
-            borderColor: st.color,
-            borderSize: st.lineWidth,
-            borderStyle: st.kfStyle,
-            borderDashedValue: st.dashedValue,
-          },
-        },
-      ];
-      const label = shapeText(st, coordinates[0].x, coordinates[0].y);
+      const [center, edge] = coordinates;
+      const r = Math.max(4, Math.hypot(edge.x - center.x, edge.y - center.y));
+      const figs = [];
+      if (st.ext.showBackground !== false) {
+        figs.push({ type: 'circle', ignoreEvent: true, attrs: { ...center, r }, styles: { style: 'fill', color: st.fillColor } });
+      }
+      figs.push(lineFig(arcPoints(center, r, r, 0, Math.PI * 2, 64), lineStyleObj(st)));
+      const label = shapeText(st, center.x, center.y);
       if (label) figs.push(label);
       return figs;
     },
@@ -531,14 +516,14 @@
       }
       if (coordinates.length >= 3) {
         figs.push({
-          type: 'polygon',
+          type: 'polygon', ignoreEvent: true,
           attrs: { coordinates: coordinates.slice(0, 3) },
           styles: { style: 'fill', color: st.fillColor },
         });
       }
       if (coordinates.length >= 5) {
         figs.push({
-          type: 'polygon',
+          type: 'polygon', ignoreEvent: true,
           attrs: { coordinates: coordinates.slice(2, 5) },
           styles: { style: 'fill', color: hexToRgba(st.color, Math.min(30, (st.ext.fillAlpha ?? 14) + 6)) },
         });
@@ -564,7 +549,7 @@
       }
       if (coordinates.length >= 7) {
         figs.push({
-          type: 'polygon',
+          type: 'polygon', ignoreEvent: true,
           attrs: { coordinates: coordinates.slice(4, 7) },
           styles: { style: 'fill', color: st.fillColor },
         });
@@ -746,17 +731,7 @@
     const boxColor = st.ext.color ? st.color : (up ? '#2962ff' : '#f23645');
     const r = normRect(c0.x, c0.y, c1.x, c1.y);
     const figs = [
-      {
-        type: 'rect',
-        attrs: r,
-        styles: {
-          style: 'stroke_fill',
-          color: hexToRgba(boxColor, 14),
-          borderColor: boxColor,
-          borderSize: st.lineWidth,
-          borderStyle: 'solid',
-        },
-      },
+      ...shadedRect(r, hexToRgba(boxColor, 14), fullLine(boxColor, st.lineWidth)),
       {
         type: 'line',
         attrs: [
@@ -775,7 +750,6 @@
       const label = parts.length ? `${line1} · ${parts.join(' ')}` : line1;
       figs.push({
         type: 'text',
-        ignoreEvent: true,
         attrs: {
           x: r.x + r.width / 2,
           y: up ? Math.max(22, r.y - 6) : r.y + r.height + 6,
@@ -838,16 +812,8 @@
     const profitRect = normRect(xLeft, c0.y, xRight, c2.y);
     const lossRect = normRect(xLeft, c0.y, xRight, c1.y);
     const figs = [
-      {
-        type: 'rect',
-        attrs: profitRect,
-        styles: { style: 'stroke_fill', color: 'rgba(8, 153, 129, 0.2)', borderColor: '#089981', borderSize: 1, borderStyle: 'solid' },
-      },
-      {
-        type: 'rect',
-        attrs: lossRect,
-        styles: { style: 'stroke_fill', color: 'rgba(242, 54, 69, 0.2)', borderColor: '#f23645', borderSize: 1, borderStyle: 'solid' },
-      },
+      ...shadedRect(profitRect, 'rgba(8, 153, 129, 0.2)', fullLine('#089981')),
+      ...shadedRect(lossRect, 'rgba(242, 54, 69, 0.2)', fullLine('#f23645')),
       {
         type: 'line',
         attrs: { coordinates: [{ x: xLeft, y: c0.y }, { x: xRight, y: c0.y }] },
@@ -863,7 +829,6 @@
       const cx = (xLeft + xRight) / 2;
       figs.push({
         type: 'text',
-        ignoreEvent: true,
         attrs: [
           {
             x: cx,
@@ -877,7 +842,6 @@
       });
       figs.push({
         type: 'text',
-        ignoreEvent: true,
         attrs: [
           {
             x: cx,
@@ -891,7 +855,6 @@
       });
       figs.push({
         type: 'text',
-        ignoreEvent: true,
         attrs: [
           {
             x: cx,
@@ -1721,8 +1684,8 @@
     const figs = [];
     if (upWick.length) figs.push({ type: 'line', ignoreEvent: true, attrs: upWick, styles: fullLine(hexToRgba(UP_COLOR, alpha + 20), 1) });
     if (dnWick.length) figs.push({ type: 'line', ignoreEvent: true, attrs: dnWick, styles: fullLine(hexToRgba(DOWN_COLOR, alpha + 20), 1) });
-    if (upBody.length) figs.push({ type: 'rect', attrs: upBody, styles: fillOnly(hexToRgba(UP_COLOR, alpha)) });
-    if (dnBody.length) figs.push({ type: 'rect', attrs: dnBody, styles: fillOnly(hexToRgba(DOWN_COLOR, alpha)) });
+    if (upBody.length) figs.push({ type: 'rect', ignoreEvent: true, attrs: upBody, styles: fillOnly(hexToRgba(UP_COLOR, alpha)) });
+    if (dnBody.length) figs.push({ type: 'rect', ignoreEvent: true, attrs: dnBody, styles: fillOnly(hexToRgba(DOWN_COLOR, alpha)) });
     return figs;
   }
 
@@ -1850,7 +1813,7 @@
       { type: 'polygon', ignoreEvent: true, attrs: { coordinates: [a, b, flat[1], flat[0]] }, styles: fillOnly(st.fillColor) },
       lineFig([a, b], stLine(st)),
       lineFig(flat, stLine(st)),
-      lineFig([mid(a, flat[0]), mid(b, flat[1])], dashedLine(st.color, 1, [4, 4]), { ignoreEvent: true }),
+      lineFig([mid(a, flat[0]), mid(b, flat[1])], dashedLine(st.color, 1, [4, 4])),
     ];
   });
 
@@ -1864,7 +1827,7 @@
       { type: 'polygon', ignoreEvent: true, attrs: { coordinates: [a, b, e, s] }, styles: fillOnly(st.fillColor) },
       lineFig([a, b], stLine(st)),
       lineFig([s, e], stLine(st)),
-      lineFig([mid(a, s), mid(b, e)], dashedLine(st.color, 1, [4, 4]), { ignoreEvent: true }),
+      lineFig([mid(a, s), mid(b, e)], dashedLine(st.color, 1, [4, 4])),
     ];
   });
 
@@ -1980,7 +1943,7 @@
     if (R < 2) return figs;
     for (const r of [0.236, 0.382, 0.5, 0.618, 1, 1.618]) {
       const col = levelColor(st, r, FIB_DEF);
-      figs.push({ type: 'arc', attrs: { x: a.x, y: a.y, r: R * r, startAngle: 0, endAngle: Math.PI * 2 }, styles: stLine(st, { color: col, size: r === 1 ? Math.max(1.2, st.lineWidth) : 1 }) });
+      figs.push(lineFig(arcPoints(a, R * r, R * r, 0, Math.PI * 2, 64), stLine(st, { color: col, size: r === 1 ? Math.max(1.2, st.lineWidth) : 1 })));
       figs.push(textFig(a.x + R * r + 2, a.y - 2, String(r), boxLabel(col), { baseline: 'bottom' }));
     }
     return figs;
@@ -2079,15 +2042,15 @@
     const r = normRect(a.x, a.y, b.x, b.y);
     const dx = b.x - a.x;
     const dy = b.y - a.y;
-    const figs = [{ type: 'rect', attrs: r, styles: polyStyle(st, hexToRgba(st.color, 6), { borderStyle: 'solid' }) }];
+    const figs = shadedRect(r, hexToRgba(st.color, 6), stLine(st, { style: 'solid' }));
     for (const k of [0.25, 0.382, 0.5, 0.618, 0.75]) {
       const col = levelColor(st, k, FIB_DEF);
       const x = a.x + dx * k;
       const y = a.y + dy * k;
-      figs.push(lineFig([{ x, y: r.y }, { x, y: r.y + r.height }], stLine(st, { color: col, size: 1 }), { ignoreEvent: true }));
-      figs.push(lineFig([{ x: r.x, y }, { x: r.x + r.width, y }], stLine(st, { color: col, size: 1 }), { ignoreEvent: true }));
-      figs.push(textFig(x, r.y - 3, String(k), boxLabel(col), { align: 'center', baseline: 'bottom' }));
-      figs.push(textFig(r.x - 3, y, String(k), boxLabel(col), { align: 'right' }));
+      figs.push(lineFig([{ x, y: r.y }, { x, y: r.y + r.height }], stLine(st, { color: col, size: 1 })));
+      figs.push(lineFig([{ x: r.x, y }, { x: r.x + r.width, y }], stLine(st, { color: col, size: 1 })));
+      figs.push(textFig(x, r.y - 3, String(k), boxLabel(col), { align: 'center', baseline: 'bottom', ignoreEvent: false }));
+      figs.push(textFig(r.x - 3, y, String(k), boxLabel(col), { align: 'right', ignoreEvent: false }));
     }
     figs.push(lineFig([a, b], dashedLine(st.color, 1, [4, 3])));
     figs.push(lineFig([{ x: a.x, y: b.y }, { x: b.x, y: a.y }], dashedLine(st.color, 1, [4, 3])));
@@ -2115,15 +2078,15 @@
     const g = gridLines(r, [0.25, 0.5, 0.75]);
     const q = quadrantStart(sx, sy);
     const figs = [
-      { type: 'rect', attrs: r, styles: polyStyle(st, hexToRgba(st.color, 6), { borderStyle: 'solid' }) },
-      { type: 'line', ignoreEvent: true, attrs: [...g.v, ...g.h], styles: dashedLine(hexToRgba(st.color, 60), 1, [2, 3]) },
+      ...shadedRect(r, hexToRgba(st.color, 6), stLine(st, { style: 'solid' })),
+      { type: 'line', attrs: [...g.v, ...g.h], styles: dashedLine(hexToRgba(st.color, 60), 1, [2, 3]) },
       lineFig([a, far], stLine(st, { size: 1 })),
       lineFig([{ x: a.x, y: far.y }, { x: far.x, y: a.y }], stLine(st, { size: 1 })),
     ];
     for (const k of [0.25, 0.5, 0.75, 1]) {
       figs.push({ type: 'arc', attrs: { x: a.x, y: a.y, r: s * k, startAngle: q, endAngle: q + Math.PI / 2 }, styles: stLine(st, { color: levelColor(st, k, FIB_DEF), size: 1 }) });
     }
-    figs.push(textFig(far.x + 3 * sx, far.y, '1:1', boxLabel(st.color), { align: sx > 0 ? 'left' : 'right' }));
+    figs.push(textFig(far.x + 3 * sx, far.y, '1:1', boxLabel(st.color), { align: sx > 0 ? 'left' : 'right', ignoreEvent: false }));
     return figs;
   });
 
@@ -2135,15 +2098,15 @@
     const dy = b.y - a.y;
     const g = gridLines(r, [0.25, 0.5, 0.75]);
     const figs = [
-      { type: 'rect', attrs: r, styles: polyStyle(st, hexToRgba(st.color, 6), { borderStyle: 'solid' }) },
-      { type: 'line', ignoreEvent: true, attrs: [...g.v, ...g.h], styles: dashedLine(hexToRgba(st.color, 60), 1, [2, 3]) },
+      ...shadedRect(r, hexToRgba(st.color, 6), stLine(st, { style: 'solid' })),
+      { type: 'line', attrs: [...g.v, ...g.h], styles: dashedLine(hexToRgba(st.color, 60), 1, [2, 3]) },
       lineFig([a, b], stLine(st)),
       lineFig([{ x: a.x, y: b.y }, { x: b.x, y: a.y }], stLine(st, { size: 1 })),
     ];
     for (const k of [0.25, 0.5, 0.75]) {
       const col = levelColor(st, k, FIB_DEF);
-      figs.push(lineFig([a, { x: b.x, y: a.y + dy * k }], stLine(st, { color: col, size: 1 }), { ignoreEvent: true }));
-      figs.push(lineFig([a, { x: a.x + dx * k, y: b.y }], stLine(st, { color: col, size: 1 }), { ignoreEvent: true }));
+      figs.push(lineFig([a, { x: b.x, y: a.y + dy * k }], stLine(st, { color: col, size: 1 })));
+      figs.push(lineFig([a, { x: a.x + dx * k, y: b.y }], stLine(st, { color: col, size: 1 })));
     }
     return figs;
   });
@@ -2367,7 +2330,7 @@
     const xl = xPix(xAxis, lo);
     const xr = xPix(xAxis, lo + n - 1);
     if (yH != null && yL != null && xl != null && xr != null) {
-      figs.push({ type: 'rect', attrs: normRect(xl - 3, yH - 3, xr + 3, yL + 3), styles: { style: 'stroke_fill', color: hexToRgba(st.color, 6), borderColor: st.color, borderSize: 1, borderStyle: 'dashed', borderDashedValue: [3, 3] } });
+      figs.push(...shadedRect(normRect(xl - 3, yH - 3, xr + 3, yL + 3), hexToRgba(st.color, 6), dashedLine(st.color, 1, [3, 3])));
     }
     if (c.length < 3) return figs;
     const i2 = pointIndex(overlay, 2, c[2], xAxis, bars);
@@ -2455,10 +2418,7 @@
     const yT = yPix(yAxis, prof.pmax);
     const yB = yPix(yAxis, prof.pmin);
     if (yT == null || yB == null) return figs;
-    figs.push({
-      type: 'rect', attrs: normRect(xl, yT, xr, yB),
-      styles: { style: 'stroke_fill', color: 'rgba(41,98,255,0.03)', borderColor: hexToRgba(st.color, 45), borderSize: 1, borderStyle: 'dashed', borderDashedValue: [3, 3], borderRadius: 0 },
-    });
+    figs.push(...shadedRect(normRect(xl, yT, xr, yB), 'rgba(41,98,255,0.03)', dashedLine(hexToRgba(st.color, 45), 1, [3, 3])));
     const vah = yPix(yAxis, prof.vaHigh);
     const val = yPix(yAxis, prof.vaLow);
     if (vah != null && val != null) figs.push({ type: 'rect', ignoreEvent: true, attrs: normRect(xl, vah, xr, val), styles: fillOnly('rgba(41,98,255,0.08)') });
@@ -2478,17 +2438,17 @@
     }
     const colors = { upVA: hexToRgba(UP_COLOR, 55), up: hexToRgba(UP_COLOR, 26), dnVA: hexToRgba(DOWN_COLOR, 55), dn: hexToRgba(DOWN_COLOR, 26) };
     for (const key of Object.keys(buckets)) {
-      if (buckets[key].length) figs.push({ type: 'rect', attrs: buckets[key], styles: fillOnly(colors[key]) });
+      if (buckets[key].length) figs.push({ type: 'rect', ignoreEvent: true, attrs: buckets[key], styles: fillOnly(colors[key]) });
     }
     const yPoc = yPix(yAxis, prof.pocPrice);
     if (yPoc != null) {
       figs.push(lineFig([{ x: xl, y: yPoc }, { x: xr, y: yPoc }], fullLine('#f23645', 1.5)));
-      figs.push(textFig(xr + 4, yPoc, `POC ${formatPrice(prof.pocPrice, precision)}`, labelStyle('#ffffff', '#f23645'), { align: 'left' }));
+      figs.push(textFig(xr + 4, yPoc, `POC ${formatPrice(prof.pocPrice, precision)}`, labelStyle('#ffffff', '#f23645'), { align: 'left', ignoreEvent: false }));
     }
     if (vah != null && val != null) {
-      figs.push({ type: 'line', ignoreEvent: true, attrs: [{ coordinates: [{ x: xl, y: vah }, { x: xr, y: vah }] }, { coordinates: [{ x: xl, y: val }, { x: xr, y: val }] }], styles: dashedLine('#2962ff', 1, [4, 3]) });
-      figs.push(textFig(xr + 4, vah, `VAH ${formatPrice(prof.vaHigh, precision)}`, boxLabel('#2962ff'), { align: 'left' }));
-      figs.push(textFig(xr + 4, val, `VAL ${formatPrice(prof.vaLow, precision)}`, boxLabel('#2962ff'), { align: 'left' }));
+      figs.push({ type: 'line', attrs: [{ coordinates: [{ x: xl, y: vah }, { x: xr, y: vah }] }, { coordinates: [{ x: xl, y: val }, { x: xr, y: val }] }], styles: dashedLine('#2962ff', 1, [4, 3]) });
+      figs.push(textFig(xr + 4, vah, `VAH ${formatPrice(prof.vaHigh, precision)}`, boxLabel('#2962ff'), { align: 'left', ignoreEvent: false }));
+      figs.push(textFig(xr + 4, val, `VAL ${formatPrice(prof.vaLow, precision)}`, boxLabel('#2962ff'), { align: 'left', ignoreEvent: false }));
     }
     return figs;
   }
@@ -2532,7 +2492,7 @@
     const my = r.y + r.height / 2;
     const mx = r.x + r.width / 2;
     const figs = [
-      { type: 'rect', attrs: r, styles: { style: 'stroke_fill', color: hexToRgba(color, 14), borderColor: color, borderSize: 1, borderStyle: 'solid', borderDashedValue: [2, 2], borderRadius: 0 } },
+      ...shadedRect(r, hexToRgba(color, 14), fullLine(color)),
       lineFig([{ x: a.x, y: my }, { x: b.x, y: my }], fullLine(color, 1)),
       arrowHeadPoly({ x: a.x, y: my }, { x: b.x, y: my }, 8, color),
     ];
@@ -2556,7 +2516,7 @@
       if (vol != null) lines.push(`成交量 ${fmtVol(vol)}`);
     }
     const below = withPrice ? !up : true;
-    figs.push(...card(mx, below ? r.y + r.height + 6 : r.y - 6, lines, { anchorX: 'center', anchorY: below ? 'top' : 'bottom', bg: color, border: color, color: '#ffffff', bounding }));
+    figs.push(...card(mx, below ? r.y + r.height + 6 : r.y - 6, lines, { anchorX: 'center', anchorY: below ? 'top' : 'bottom', bg: color, border: color, color: '#ffffff', ignoreEvent: false, bounding }));
     return figs;
   }
   reg('tvDateRange', 3, 2, (args, c) => rangeBox(args, c, false));
@@ -2626,7 +2586,8 @@
     const nx = -(b.y - a.y) / len;
     const ny = (b.x - a.x) / len;
     const h = (c[2].x - a.x) * nx + (c[2].y - a.y) * ny;
-    return [{ type: 'polygon', attrs: { coordinates: [a, b, { x: b.x + nx * h, y: b.y + ny * h }, { x: a.x + nx * h, y: a.y + ny * h }] }, styles: polyStyle(st) }];
+    const points = [a, b, { x: b.x + nx * h, y: b.y + ny * h }, { x: a.x + nx * h, y: a.y + ny * h }];
+    return shadedPolygon(points, st.ext.showBackground !== false ? st.fillColor : null, stLine(st));
   });
 
   reg('tvEllipse', 4, 2, ({ overlay }, c) => {
@@ -2650,8 +2611,8 @@
       });
     }
     const figs = [
-      { type: 'polygon', attrs: { coordinates: pts }, styles: polyStyle(st, undefined, { style: st.ext.showBackground !== false ? 'stroke_fill' : 'stroke' }) },
-      lineFig([a, b], dashedLine(hexToRgba(st.color, 55), 1, [3, 3]), { ignoreEvent: true }),
+      ...shadedPolygon(pts, st.ext.showBackground !== false ? st.fillColor : null, stLine(st)),
+      lineFig([a, b], dashedLine(hexToRgba(st.color, 55), 1, [3, 3])),
     ];
     const label = shapeText(st, cx, cy);
     if (label) figs.push(label);

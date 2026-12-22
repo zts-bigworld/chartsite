@@ -9,6 +9,7 @@ from concurrent.futures import ThreadPoolExecutor
 from zoneinfo import ZoneInfo
 
 from . import db
+from . import crypto_us
 from .intervals import interval_seconds, resample_bars, resolve_plan
 from .providers import (
     BaostockSession,
@@ -243,8 +244,12 @@ def download(item, interval, watermark):
     if source == "BaoStock":
         return _download_baostock(code, interval, watermark)
     if market == "crypto":
+        if crypto_us.enabled():
+            return crypto_us.klines(code, interval, watermark, 1000, market="crypto")
         return fetch_binance(code, interval, limit=1000, start_ms=watermark * 1000 if watermark else None)
     if market == "crypto_perp":
+        if crypto_us.enabled():
+            return crypto_us.klines(code, interval, watermark, 1000, market="crypto_perp")
         return binance_perp(code, interval, watermark, limit=1000)
     if market in {"twse", "tpex"}:
         ticker = f"{code}.TW" if market == "twse" else f"{code}.TWO"
@@ -277,6 +282,11 @@ def download(item, interval, watermark):
 def _backfill_crypto(item, base_interval, target_bars):
     symbol, code, market = item["symbol"], item["code"], item["market"]
     key = (symbol, base_interval)
+    if crypto_us.enabled():
+        if not crypto_us.supports(code, market):
+            return True
+        BACKFILL_FLOOR.add(key)
+        return False
     if key in BACKFILL_FLOOR:
         return False
     count_now = db.count_bars(symbol, base_interval)
@@ -409,11 +419,16 @@ def _load_base_bars(item, base_interval, base_limit):
             stale = False
             try:
                 with PROVIDER_SLOTS:
-                    watermark = db.last_ts(symbol, base_interval)
-                    rows = download(item, base_interval, watermark)
-                if watermark is None and not rows:
-                    raise ValueError("no history returned")
-                db.upsert_bars(symbol, base_interval, rows)
+                    if (market in {"crypto", "crypto_perp"} and crypto_us.enabled()
+                            and not crypto_us.supports(item["code"], market)):
+                        stale = True
+                    else:
+                        watermark = db.last_ts(symbol, base_interval)
+                        rows = download(item, base_interval, watermark)
+                if not stale:
+                    if watermark is None and not rows:
+                        raise ValueError("no history returned")
+                    db.upsert_bars(symbol, base_interval, rows)
             except Exception as exc:
                 stale = True
                 log.warning("history %s %s: %s", symbol, base_interval, exc)

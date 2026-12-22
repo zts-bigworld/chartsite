@@ -13,7 +13,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 
-from . import universe, zh_names
+from . import db, providers, universe, zh_names
 
 PREFIX = "FORMULA:"
 MAX_OPERANDS = 6
@@ -126,12 +126,12 @@ def _resolve_operand(token: str) -> dict | None:
     if not t or t.upper().startswith(PREFIX):
         return None
     cands: list[str] = [t]
-    if ":" in t:
-        prefix, rest = t.split(":", 1)
-        if rest:
-            cands += _prefixed_candidates(prefix, rest)
-    else:
+    prefix, sep, rest = t.partition(":")
+    prefix = prefix.upper()
+    if not sep:
         cands += _bare_candidates(t)
+    elif rest:
+        cands += _prefixed_candidates(prefix, rest)
     seen: set[str] = set()
     for cand in cands:
         if not cand or cand in seen:
@@ -143,11 +143,30 @@ def _resolve_operand(token: str) -> dict | None:
             item = None
         if item is not None and item.get("market") != "formula":
             return item
-    # Known US tickers/ETFs without a catalog row: fall back to the Yahoo passthrough.
-    bare = t.split(":", 1)[-1].upper()
-    if (":" not in t or t.split(":", 1)[0].upper() in _US_VENUES) and bare in zh_names.STATIC_ZH_NAMES:
-        item = universe.resolve_instrument(f"YF:{bare}")
+    if sep and prefix != "YF" and prefix not in _US_VENUES:
+        return None
+    bare = (rest if sep else t).strip().upper()
+    yahoo_symbol = f"YF:{bare}"
+    for sym, item in db.load_custom_symbols().items():
+        if item.get("market") != "formula" and (
+            (item.get("code") or "").upper() == bare or sym.upper() == yahoo_symbol
+        ):
+            return item
+    if sep and prefix == "YF":
+        return universe.resolve_instrument(f"YF:{rest.strip()}")
+    if bare in zh_names.STATIC_ZH_NAMES:
+        item = universe.resolve_instrument(yahoo_symbol)
         if item is not None:
+            return item
+    if not re.fullmatch(r"[A-Z0-9._^=-]{1,20}", bare) or _is_number_token(bare):
+        return None
+    for result in providers.search_yahoo_remote(bare, count=6):
+        if (result.get("code") or "").upper() != bare and (result.get("symbol") or "").upper() != yahoo_symbol:
+            continue
+        item = universe.resolve_instrument(result["symbol"])
+        if item is not None and item.get("market") != "formula":
+            if (item.get("name") or "").upper() == bare:
+                item = {**item, **{key: result[key] for key in ("name", "label") if result.get(key)}}
             return item
     return None
 
@@ -295,12 +314,14 @@ def looks_like_formula(expr: str) -> bool:
         return False
     if has_op:
         return True
-    if re.search(r"\S\s+-\s*\S|\S\s*-\s+\S", text):
-        return True
-    parts = text.split("-")
-    if len(parts) < 2 or any(len(p.strip()) < 2 for p in parts):
-        return False
-    return all(_resolve_operand(p) is not None for p in parts)
+    # Try spaced operators first so operands like BRK-B stay intact.
+    spaced = re.split(r"\s+-\s*|\s*-\s+", text)
+    for split in (spaced, text.split("-")):
+        parts = [p.strip() for p in split]
+        if (len(parts) >= 2 and all(parts) and any(not _is_number_token(p) for p in parts)
+                and all(_is_number_token(p) or _resolve_operand(p) is not None for p in parts)):
+            return True
+    return False
 
 
 def _compile(raw_expr: str) -> dict:

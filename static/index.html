@@ -1,6 +1,6 @@
 <!DOCTYPE html>
 <html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Alpha Desk · 看盘</title><link rel="stylesheet" href="/static/style.css?v=39"></head>
+<title>Alpha Desk · 看盘</title><link rel="stylesheet" href="/static/style.css?v=45"></head>
 <body class="tv-workspace">
 <header id="topToolbar" class="tv-topbar" aria-label="图表工具栏">
  <nav class="alpha-switcher" aria-label="Alpha Desk">
@@ -11,9 +11,9 @@
  <button id="compareTrigger" class="tv-top-button icon-button" title="对比或叠加商品" aria-label="对比或叠加商品" data-icon="plusCircle"></button>
  <div class="tv-separator"></div><div id="intervals" class="seg"></div><div class="tv-separator"></div>
  <button id="candleStyleTrigger" class="tv-top-button icon-button" title="K线样式" aria-label="K线样式" data-icon="candles"></button>
- <button id="indicatorsTrigger" class="tv-top-button" title="管理指标" aria-expanded="false" aria-controls="indicatorMenu"><span data-icon="indicator" aria-hidden="true"></span><span>指标</span></button>
- <button id="alertTrigger" class="tv-top-button" title="警报"><span data-icon="alert" aria-hidden="true"></span><span>警报</span></button>
- <button id="replayTrigger" class="tv-top-button" title="回放"><span data-icon="replay" aria-hidden="true"></span><span>回放</span></button>
+ <button id="indicatorsTrigger" class="tv-top-button" title="管理指标" aria-label="管理指标" aria-expanded="false" aria-controls="indicatorMenu"><span data-icon="indicator" aria-hidden="true"></span><span>指标</span></button>
+ <button id="alertTrigger" class="tv-top-button" title="警报" aria-label="警报"><span data-icon="alert" aria-hidden="true"></span><span>警报</span></button>
+ <button id="replayTrigger" class="tv-top-button" title="回放" aria-label="回放"><span data-icon="replay" aria-hidden="true"></span><span>回放</span></button>
  <div class="tv-separator"></div>
  <button id="undoDrawing" class="tv-top-button icon-button" title="撤销 (Ctrl+Z)" aria-label="撤销" data-icon="undo"></button>
  <button id="redoDrawing" class="tv-top-button icon-button" title="重做 (Ctrl+Y)" aria-label="重做" data-icon="redo"></button>
@@ -29,7 +29,7 @@
  <button id="shortcutsTrigger" class="tv-top-button icon-button" title="键盘快捷键 (?)" aria-label="键盘快捷键" data-icon="keyboard"></button>
  <div class="spacer"></div><span id="status" class="status" role="status" aria-live="polite">加载中</span>
  <span id="wsStatusBadge" role="status"><span id="wsStatusDot" class="ws-dot" aria-hidden="true"></span><span id="wsStatusText">离线</span></span>
- <a class="global-link" href="/global">全球图表<span data-icon="external" aria-hidden="true"></span></a>
+ <a class="global-link" title="全球图表" aria-label="全球图表" href="/global">全球图表<span data-icon="external" aria-hidden="true"></span></a>
  <button id="mobileDrawToggle" class="tv-top-button icon-button mobile-only" title="显示 / 隐藏画线工具" aria-label="显示或隐藏画线工具" aria-expanded="false" data-icon="segment"></button>
  <button id="watchlistToggle" class="tv-top-button icon-button" title="折叠 / 展开观察清单" aria-label="折叠 / 展开观察清单" aria-expanded="true" data-icon="sidebar"></button>
 </header>
@@ -40,9 +40,11 @@
    <div id="chart"></div>
    <div id="chartWatermark" class="chart-watermark" aria-hidden="true" hidden><div id="watermarkTitle" class="watermark-title"></div><div id="watermarkDescription" class="watermark-description"></div></div>
    <div id="chartHeaderOverlay">
-    <div class="chart-symbol-row"><button id="legendCollapseBtn" class="tv-legend-collapse-btn" title="折叠图例" aria-expanded="true" aria-label="折叠/展开图例"></button><span id="chartBadge" class="chart-badge">AU</span><span id="chartTitle"></span><span id="ohlc" class="ohlc"></span></div>
+    <div class="chart-symbol-row"><button id="legendCollapseBtn" class="tv-legend-collapse-btn" title="折叠图例" aria-expanded="true" aria-label="折叠/展开图例"></button><span id="chartBadge" class="chart-badge">AU</span><span id="chartTitle"></span><span id="ohlc" class="ohlc"></span><button type="button" id="chartStatusToggle" aria-expanded="true" aria-controls="chartStatusDrawer" aria-label="显示/隐藏图表状态" title="显示/隐藏图表状态（研报标注 · K线时效 · MTF）">⋯</button></div>
+    <div id="chartStatusDrawer"><div>
     <div class="chart-live-controls"><button type="button" id="researchMarkersToggle" aria-pressed="true" aria-controls="researchMarkerLayer">研报标注</button><span id="klineFreshness" hidden></span></div>
     <div id="mtfStrip" class="tv-mtf-strip" aria-label="多周期共振状态" hidden></div>
+    </div></div>
     <div id="indicatorLegend" class="tv-ind-legend" aria-label="主图指标图例" hidden></div>
     <div id="compareLegend"></div>
    </div>
@@ -115,19 +117,19 @@
 
 <script src="/static/klinecharts.min.js"></script>
 <script src="/static/icons.js?v=7"></script>
-<script src="/static/app.js?v=29"></script>
+<script src="/static/app.js?v=34"></script>
 <script src="/static/indicators.js?v=4"></script>
-<script src="/static/price_axis_menu.js?v=10"></script>
-<script src="/static/search_compare.js?v=9"></script>
-<script src="/static/watchlist.js?v=21"></script>
-<script src="/static/drawings_overlays.js?v=8"></script>
+<script src="/static/price_axis_menu.js?v=13"></script>
+<script src="/static/search_compare.js?v=10"></script>
+<script src="/static/watchlist.js?v=23"></script>
+<script src="/static/drawings_overlays.js?v=9"></script>
 <script src="/static/drawing_settings_modal.js?v=7"></script>
-<script src="/static/drawing_toolbar.js?v=14"></script>
+<script src="/static/drawing_toolbar.js?v=17"></script>
 <script src="/static/news_drawer.js?v=7"></script>
-<script src="/static/screener_drawer.js?v=4"></script>
+<script src="/static/screener_drawer.js?v=5"></script>
 <script src="/static/replay_alerts.js?v=3"></script>
-<script src="/static/chart_extras.js?v=8"></script>
-<script src="/static/workspace_pro.js?v=9"></script>
+<script src="/static/chart_extras.js?v=13"></script>
+<script src="/static/workspace_pro.js?v=12"></script>
 <script src="/static/research_markers.js?v=1"></script>
 <script src="/static/quant_hub.js?v=5"></script>
 </body></html>

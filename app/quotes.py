@@ -12,6 +12,7 @@ from urllib.parse import quote
 import requests
 
 from . import db
+from . import crypto_us
 from .providers import CN_TZ, SINA_HEADERS, YAHOO_HEADERS, YAHOO_HOSTS, fetch_twelvedata_quote, fetch_sina_global_spot_quotes
 from .universe import SPOT, FUTURES, YAHOO_MARKETS, resolve_instrument
 
@@ -307,7 +308,8 @@ def _get_regular_quotes(symbols):
         for market in ("crypto", "crypto_perp"):
             batch = [item for item in pending if item["market"] == market]
             if batch:
-                fresh.update(binance(batch, market))
+                source = crypto_us.quotes if crypto_us.enabled() else binance
+                fresh.update(source(batch, market))
         cn_batch = [item for item in pending if item["market"] == "cn"]
         if cn_batch:
             fresh.update(sina_cn_stocks(cn_batch))

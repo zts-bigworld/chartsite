@@ -1,4 +1,4 @@
-/** Equity screener drawer – ChartSite v8 改造3: 2-row compact header, no horizontal scrollbars. */
+/** Equity screener drawer with a compact toolbar and query cache. */
 (function () {
   'use strict';
 
@@ -10,7 +10,7 @@
     ['bull_trend', '多头趋势'], ['quality_value', '绩优价值']
   ];
 
-  /* Remaining 11 presets exposed via "更多策略" grouped select */
+  /* Remaining 11 presets exposed via "更多策略" grouped menu */
   const MORE_PRESETS_TECH = [
     ['losers', '跌幅榜'], ['vol_surge', '放量异动'], ['breakout20', '20日突破'],
     ['rsi_oversold', '超卖 RSI<30'], ['rsi_overbought', '超买 RSI>70'],
@@ -22,18 +22,17 @@
   ];
 
   const COLS_GENERAL = [
-    ['code', '股票 / 代码 / 行业'], ['close', '最新价'], ['change', '涨跌幅'],
+    ['code', '股票'], ['close', '最新价'], ['change', '涨跌幅'],
     ['perfW', '5日%'], ['perf1M', '20日%'], ['turnover', '成交额'],
-    ['marketCap', '市值'], ['rvol', '量比'], ['rsi', 'RSI'],
-    ['macd', '均线/MACD'], ['signals', '信号']
+    ['marketCap', '市值'], ['signals', '信号']
   ];
   const COLS_TECHNICAL = [
-    ['code', '股票 / 代码 / 行业'], ['close', '最新价'], ['change', '涨跌幅'],
+    ['code', '股票'], ['close', '最新价'], ['change', '涨跌幅'],
     ['perfW', '5日%'], ['perf1M', '20日%'], ['turnover', '成交额'],
     ['rvol', '量比'], ['rsi', 'RSI'], ['macd', '均线/MACD'], ['signals', '信号']
   ];
   const COLS_FINANCIAL = [
-    ['code', '股票 / 代码 / 行业'], ['close', '最新价'], ['change', '涨跌幅'],
+    ['code', '股票'], ['close', '最新价'], ['change', '涨跌幅'],
     ['marketCap', '市值'], ['pe', 'PE(TTM)'], ['pb', 'PB'],
     ['roe', 'ROE%'], ['revGrowth', '营收同比'], ['epsGrowth', '盈利同比'],
     ['netMargin', '净利率'], ['divYield', '股息率']
@@ -48,7 +47,7 @@
     net_margin_min: '净利率', div_yield_min: '股息率', sector: '行业', q: '搜索'
   };
 
-  let CS, drawer, body;
+  let CS, drawer, table, body;
   let _open = false, _items = [], _market = 'cn', _preset = 'turnover';
   let _filters = {}, _sort = '', _direction = 'desc', _request = 0, _timer;
   let _height = 340, _drag = null, _selected = '';
@@ -60,9 +59,10 @@
   const esc = value => String(value == null ? '' : value).replace(/[&<>"']/g,
     c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
   const number = value => typeof value === 'number' && Number.isFinite(value);
-  const fixed = (value, digits) => number(value) ? value.toLocaleString('en-US', {
+  const formats = [0, 1, 2].map(digits => new Intl.NumberFormat('en-US', {
     minimumFractionDigits: digits, maximumFractionDigits: digits
-  }) : '—';
+  }));
+  const fixed = (value, digits) => number(value) ? formats[digits].format(value) : '—';
   const percent = value => number(value) ? (value > 0 ? '+' : '') + fixed(value, 2) + '%' : '—';
   const tone = value => number(value) ? (value > 0 ? 'sd-up' : value < 0 ? 'sd-down' : 'sd-flat') : 'sd-flat';
   const badge = (label, color) => '<span class="sd-badge sd-sig-badge ' + color + '">' + esc(label) + '</span>';
@@ -103,6 +103,12 @@
 
   /* ── build HTML ─────────────────────────────────────────────────────────── */
 
+  function presetGroup(title, presets) {
+    return '<div><strong>' + title + '</strong>' + presets.map(([id, label]) =>
+      '<button type="button" class="sd-preset" data-preset="' + id + '">' + esc(label) + '</button>'
+    ).join('') + '</div>';
+  }
+
   function build() {
     drawer.hidden = true;
     drawer.setAttribute('aria-label', '选股器');
@@ -120,45 +126,32 @@
         '</div>' +
         '<div class="sd-summary" aria-label="市场概览"></div>' +
         '<div class="sd-header-right">' +
-          '<div class="sd-view-tabs" role="group" aria-label="列表视图">' +
-            '<button type="button" class="sd-view-btn on" data-view="general" aria-pressed="true">综合</button>' +
-            '<button type="button" class="sd-view-btn" data-view="technical" aria-pressed="false">技术面</button>' +
-            '<button type="button" class="sd-view-btn" data-view="financial" aria-pressed="false">财务面</button>' +
-          '</div>' +
-          '<div class="sd-meta">' +
-            '<span class="sd-count">命中 — 只</span>' +
-            '<span class="sd-updated">更新于 —</span>' +
-          '</div>' +
+          '<span class="sd-count">命中 — 只</span>' +
           '<div class="sd-actions">' +
-            '<button type="button" class="sd-refresh">刷新</button>' +
-            '<button type="button" class="sd-reset">重置</button>' +
+            '<button type="button" class="sd-refresh" aria-label="刷新" title="更新于 —">↻</button>' +
             '<button type="button" class="sd-close" aria-label="关闭选股器">×</button>' +
           '</div>' +
         '</div>' +
       '</div>' +
 
-      /* ── Row 2: toolbar (sector select + 4 quick presets + more-presets + search + filter toggle) */
       '<div class="sd-toolbar">' +
-        '<select class="sd-sector-sel" aria-label="行业筛选"><option value="">全部行业</option></select>' +
+        '<div class="sd-presets">' +
         QUICK_PRESETS.map(function (p) {
           return '<button type="button" class="sd-preset' + (p[0] === _preset ? ' on' : '') +
             '" data-preset="' + p[0] + '" aria-pressed="' + (p[0] === _preset) + '">' + esc(p[1]) + '</button>';
         }).join('') +
-        '<select class="sd-preset-sel" aria-label="更多策略">' +
-          '<option value="">更多策略 ▾</option>' +
-          '<optgroup label="技术策略">' +
-          MORE_PRESETS_TECH.map(function (p) {
-            return '<option value="' + esc(p[0]) + '">' + esc(p[1]) + '</option>';
-          }).join('') +
-          '</optgroup>' +
-          '<optgroup label="财务策略">' +
-          MORE_PRESETS_FIN.map(function (p) {
-            return '<option value="' + esc(p[0]) + '">' + esc(p[1]) + '</option>';
-          }).join('') +
-          '</optgroup>' +
-        '</select>' +
+        '<button type="button" class="sd-preset sd-more" aria-expanded="false" aria-controls="sdMoreMenu">更多 ▾</button></div>' +
+        '<select class="sd-sector-sel" data-filter="sector" aria-label="行业筛选"><option value="">全部行业</option></select>' +
         '<input type="search" class="sd-search" data-filter="q" placeholder="代码/名称…" aria-label="搜索代码或名称">' +
         '<button type="button" id="sdFilterToggle" aria-expanded="false" aria-controls="sdFilterPanel">筛选 ▾</button>' +
+          '<div class="sd-view-tabs" role="group" aria-label="列表视图">' +
+            '<button type="button" class="sd-view-btn on" data-view="general" aria-pressed="true">综合</button>' +
+            '<button type="button" class="sd-view-btn" data-view="technical" aria-pressed="false">技术面</button>' +
+            '<button type="button" class="sd-view-btn" data-view="financial" aria-pressed="false">财务面</button>' +
+          '</div>' +
+      '</div>' +
+      '<div id="sdMoreMenu" hidden>' +
+        presetGroup('技术', MORE_PRESETS_TECH) + presetGroup('财务', MORE_PRESETS_FIN) +
       '</div>' +
 
       /* ── Active filter chips (shown only when filters are active) */
@@ -187,6 +180,10 @@
           selField('净利率 ≥', 'net_margin_min', [[10, '≥10%'], [20, '≥20%']]) +
           selField('股息率 ≥', 'div_yield_min', [[2, '≥2%'], [3, '≥3%'], [5, '≥5%']]) +
         '</div>' +
+        '<div class="sd-actions">' +
+          '<button type="button" class="sd-reset">重置全部</button>' +
+          '<button type="button" class="sd-done">完成</button>' +
+        '</div>' +
       '</div>' +
 
       /* ── data table */
@@ -195,7 +192,8 @@
       '</div>' +
       '<div class="sd-status" role="status" aria-live="polite"></div>';
 
-    body = drawer.querySelector('tbody');
+    table = drawer.querySelector('.sd-table');
+    body = table.querySelector('tbody');
     renderTableHeader();
     marketCapOptions();
   }
@@ -254,8 +252,19 @@
     });
     CS.emitEvent('screenerState', {open: open});
     resizeChart();
-    if (open) fetchItems(false);
-    else { clearTimeout(_timer); _request++; drawer.setAttribute('aria-busy', 'false'); }
+    if (open) {
+      fetchItems(false);
+      const other = _market === 'cn' ? 'us' : 'cn';
+      const preload = () => {
+        if (_open && _market !== other) prefetch(queryFor(100, other));
+      };
+      if (window.requestIdleCallback) window.requestIdleCallback(preload);
+      else setTimeout(preload, 1500);
+    } else {
+      showMenu(false);
+      cancelRequest();
+      setLoading(false);
+    }
   }
 
   function setStatus(message, error) {
@@ -273,19 +282,16 @@
       btn.classList.toggle('on', on);
       btn.setAttribute('aria-pressed', String(on));
     });
-    // Quick preset buttons
+    // Preset buttons
     drawer.querySelectorAll('.sd-preset[data-preset]').forEach(btn => {
       const on = btn.dataset.preset === _preset;
       btn.classList.toggle('on', on);
       btn.setAttribute('aria-pressed', String(on));
     });
-    // Sync more-presets select
-    const presetSel = drawer.querySelector('.sd-preset-sel');
-    if (presetSel) {
-      const isQuick = QUICK_PRESETS.some(function (p) { return p[0] === _preset; });
-      presetSel.value = isQuick ? '' : _preset;
-      presetSel.classList.toggle('on', !isQuick && presetSel.value !== '');
-    }
+    const more = drawer.querySelector('.sd-more');
+    const selected = [...MORE_PRESETS_TECH, ...MORE_PRESETS_FIN].find(([id]) => id === _preset);
+    more.textContent = (selected ? selected[1] : '更多') + ' ▾';
+    more.classList.toggle('on', !!selected);
     // Sort-column arrows
     drawer.querySelectorAll('th[data-column]').forEach(th => {
       const active = th.dataset.column === _sort;
@@ -325,7 +331,7 @@
           '</span>' +
         '</span>' +
         '<span class="sd-sep-v">·</span>' +
-        '<span class="sd-turnover">成交\u00a0' + amount(s.totalTurnover) + '</span>';
+        '<span class="sd-turnover">成交额\u00a0' + amount(s.totalTurnover) + '</span>';
     }
 
     // Populate sector dropdown (sorted by avgChange, as returned by API)
@@ -361,7 +367,7 @@
         display = baseLabel;
       } else if (key === 'sector') {
         const sel = drawer.querySelector('.sd-sector-sel');
-        const opt = sel ? sel.querySelector('option[value="' + val + '"]') : null;
+        const opt = sel?.selectedOptions[0];
         // Strip the percentage from option text to get a tidy chip label
         const rawText = opt ? opt.textContent : String(val);
         display = '行业: ' + rawText.replace(/\s*[+\-]\d.*$/, '').trim();
@@ -404,24 +410,14 @@
           if (filterEl.type === 'checkbox') filterEl.checked = false;
           else filterEl.value = '';
         }
-        if (key === 'sector') {
-          const sel = drawer.querySelector('.sd-sector-sel');
-          if (sel) sel.value = '';
-        }
         renderActiveFilters();
-        clearTimeout(_timer);
-        _request++;
-        body.innerHTML = '';
-        setStatus('正在加载选股行情…', false);
-        _timer = setTimeout(function () { fetchItems(false); }, 0);
+        fetchItems(false);
       });
     });
 
     if (toggle) {
       const count = active.length;
-      toggle.textContent = _filterPanelOpen
-        ? '筛选 (' + count + ') ▲'
-        : '筛选 (' + count + ') ▾';
+      toggle.innerHTML = '筛选 <b>' + count + '</b>' + (_filterPanelOpen ? ' ▲' : ' ▾');
       toggle.classList.add('on');
       toggle.setAttribute('aria-expanded', String(_filterPanelOpen));
     }
@@ -429,25 +425,31 @@
 
   /* ── table rendering ────────────────────────────────────────────────────── */
 
-  function renderCell(item, col) {
+  function rowSignals(item) {
     const trends = [];
-    if (item.maTrend === 'bull') trends.push(badge('多头排列', 'green'));
-    if (item.maTrend === 'bear') trends.push(badge('空头排列', 'red'));
-    if (item.macdBull) trends.push(badge('MACD多头', 'green'));
+    if (item.maTrend === 'bull') trends.push('多头排列');
+    if (item.maTrend === 'bear') trends.push('空头排列');
+    if (item.macdBull) trends.push('MACD多头');
     else if (number(item.macd) && number(item.macdSignal) && item.macd < item.macdSignal && item.macd < 0)
-      trends.push(badge('MACD空头', 'red'));
+      trends.push('MACD空头');
     const allowed = ['20日突破', '放量', '超卖', '超买', '低估值', '高ROE', '高成长', '高股息'];
-    const signals = (item.signals || [])
-      .filter(s => allowed.some(a => s.indexOf(a) !== -1 || a.indexOf(s) !== -1))
-      .map(signal => badge(signal,
-        signal.indexOf('突破') !== -1 ? 'blue' : signal.indexOf('放量') !== -1 ? 'amber' :
-        /空头|超买/.test(signal) ? 'red' : 'green'))
-      .join('');
+    const signals = (item.signals || []).filter(s => allowed.some(a => s.includes(a) || a.includes(s)));
+    const labels = _viewMode === 'general' ? [...new Set([...trends, ...signals])] : signals;
+    const limit = _viewMode === 'general' ? 3 : labels.length;
+    const format = s => badge(s, s.includes('突破') ? 'blue' : s.includes('放量') ? 'amber' :
+      /空头|超买/.test(s) ? 'red' : 'green');
+    return {
+      trends: trends.map(format).join(''),
+      title: esc(labels.join(' · ')),
+      badges: labels.slice(0, limit).map(format).join('') + (labels.length > limit ? ' +' + (labels.length - limit) : '')
+    };
+  }
+
+  function renderCell(item, col, info) {
     switch (col) {
       case 'code':
-        return '<td class="sd-stock"><span class="sd-code">' + esc(item.code) + '</span>' +
-          '<span class="sd-name">' + esc(item.name) + '</span>' +
-          '<span class="sd-sector-name">' + esc(item.sectorCn || item.sector || '—') + '</span></td>';
+        return '<td class="sd-stock" title="' + esc(item.name + ' · ' + (item.sectorCn || item.sector || '—')) +
+          '"><span class="sd-code">' + esc(item.code) + '</span><span class="sd-name">' + esc(item.name) + '</span></td>';
       case 'close':      return '<td>' + fixed(item.close, 2) + '</td>';
       case 'change':     return '<td class="' + tone(item.change) + '">' + percent(item.change) + '</td>';
       case 'perfW':      return '<td class="' + tone(item.perfW) + '">' + percent(item.perfW) + '</td>';
@@ -456,8 +458,8 @@
       case 'marketCap':  return '<td>' + amount(item.marketCap) + '</td>';
       case 'rvol':       return '<td>' + fixed(item.rvol, 2) + '</td>';
       case 'rsi':        return '<td>' + fixed(item.rsi, 1) + '</td>';
-      case 'macd':       return '<td>' + (trends.join('') || '—') + '</td>';
-      case 'signals':    return '<td class="sd-signals">' + (signals || '—') + '</td>';
+      case 'macd':       return '<td>' + (info.trends || '—') + '</td>';
+      case 'signals':    return '<td class="sd-signals" title="' + info.title + '">' + (info.badges || '—') + '</td>';
       case 'pe':         return '<td>' + (number(item.pe) ? fixed(item.pe, 1) : '—') + '</td>';
       case 'pb':         return '<td>' + (number(item.pb) ? fixed(item.pb, 2) : '—') + '</td>';
       case 'roe':        return '<td class="' + tone(item.roe) + '">' + (number(item.roe) ? fixed(item.roe, 1) + '%' : '—') + '</td>';
@@ -469,30 +471,41 @@
     }
   }
 
+  let selectedRow;
+  const rowIndices = new Map();
+
   function renderRows() {
     const cols = getColumns();
-    body.innerHTML = _items.map((item, index) =>
-      '<tr class="sd-row" data-index="' + index + '" data-symbol="' + esc(item.symbol) +
-      '" tabindex="0" aria-label="' + esc(item.name) + '">' +
-      cols.map(c => renderCell(item, c[0])).join('') +
-      '</tr>').join('');
+    const focused = document.activeElement?.closest('.sd-row')?.dataset.symbol;
+    rowIndices.clear();
+    selectedRow = null;
+    body.innerHTML = _items.map((item, index) => {
+      rowIndices.set(item.symbol, index);
+      const info = _viewMode === 'financial' ? null : rowSignals(item);
+      return '<tr class="sd-row" data-index="' + index + '" data-symbol="' + esc(item.symbol) +
+        '" tabindex="0" aria-label="' + esc(item.name) + '">' +
+        cols.map(c => renderCell(item, c[0], info)).join('') + '</tr>';
+    }).join('');
     highlight();
+    if (focused) body.rows[rowIndices.get(focused)]?.focus({preventScroll: true});
   }
 
   function highlight() {
     _selected = typeof CS.getActiveSymbol === 'function' ? CS.getActiveSymbol() : _selected;
-    body.querySelectorAll('.sd-row').forEach(row => {
-      const on = row.dataset.symbol === _selected;
-      row.classList.toggle('on', on);
-      row.setAttribute('aria-current', String(on));
-    });
+    const next = body.rows[rowIndices.get(_selected)];
+    if (selectedRow === next) return;
+    selectedRow?.classList.remove('on');
+    selectedRow?.removeAttribute('aria-current');
+    selectedRow = next;
+    next?.classList.add('on');
+    next?.setAttribute('aria-current', 'true');
   }
 
   /* ── symbol selection ───────────────────────────────────────────────────── */
 
   async function selectItem(index, scroll) {
     const item = _items[index];
-    if (!item) return;
+    if (!item || !currentKey || table.inert) return;
     const metadata = {};
     ['symbol', 'code', 'name', 'label', 'market', 'exchange', 'source', 'intervals']
       .forEach(key => { metadata[key] = item[key]; });
@@ -516,56 +529,147 @@
 
   /* ── data fetch ─────────────────────────────────────────────────────────── */
 
-  async function fetchItems(force) {
-    clearTimeout(_timer);
-    const request = ++_request;
-    const query = new URLSearchParams({market: _market, preset: _preset, limit: '400'});
-    Object.keys(_filters).forEach(key => {
+  const cache = new Map();
+  const pending = new Map();
+  let currentKey = '', totalMatched = Infinity, limit = 100;
+
+  function queryFor(size, defaultMarket) {
+    const query = new URLSearchParams({
+      market: defaultMarket || _market, preset: defaultMarket ? 'turnover' : _preset, limit: size
+    });
+    if (defaultMarket) return query.toString();
+    Object.keys(_filters).sort().forEach(key => {
       const value = _filters[key];
       if (value !== '' && value != null && value !== false) query.set(key, String(value));
     });
+    // The API has no signal-count sort. Rank the turnover sample locally.
     if (_sort) {
       query.set('sort_by', _sort === 'signals' ? 'turnover' : _sort);
       query.set('sort_dir', _sort === 'signals' ? 'desc' : _direction);
     }
-    if (force) query.set('force_refresh', 'true');
-    _items = [];
-    body.innerHTML = '';
-    drawer.querySelector('.sd-count').textContent = '命中 — 只';
-    drawer.setAttribute('aria-busy', 'true');
-    setStatus('正在加载选股行情…', false);
-    updatePills();
-    try {
-      const data = await CS.api('/api/screener?' + query.toString());
-      if (request !== _request) return;
+    return query.toString();
+  }
+
+  function cached(key) {
+    const entry = cache.get(key);
+    if (!entry) return;
+    cache.delete(key);
+    if (Date.now() - entry.time >= 60000) return;
+    cache.set(key, entry);
+    return entry;
+  }
+
+  function download(key, force) {
+    if (pending.has(key) && !force) return pending.get(key).promise;
+    if (force) pending.get(key)?.controller.abort();
+    const controller = new AbortController();
+    const url = '/api/screener?' + key + (force ? '&force_refresh=true' : '');
+    const promise = CS.api(url, {signal: controller.signal}).then(data => {
       if (!data || data.ok === false || !Array.isArray(data.items))
         throw new Error('选股行情返回格式异常');
-      _items = data.items;
-      if (_sort === 'signals') {
-        _items.sort((a, b) => {
-          const count = (a.signals || []).length - (b.signals || []).length;
-          return (count && (_direction === 'asc' ? count : -count)) ||
-            String(a.code || a.symbol).localeCompare(String(b.code || b.symbol));
-        });
+      if (!controller.signal.aborted) {
+        cache.delete(key);
+        cache.set(key, {data, time: Date.now()});
+        if (cache.size > 40) cache.delete(cache.keys().next().value);
       }
-      renderOverview(data);
-      renderRows();
-      drawer.querySelector('.sd-count').textContent = '命中 ' + data.totalMatched + ' 只';
-      const date = new Date(data.updatedAt);
-      drawer.querySelector('.sd-updated').textContent = '更新于 ' +
-        (data.updatedAt && !isNaN(date.getTime())
-          ? [date.getHours(), date.getMinutes(), date.getSeconds()]
-              .map(n => String(n).padStart(2, '0')).join(':')
-          : '—');
-      setStatus(_items.length ? '' : '暂无匹配股票，请调整筛选条件', false);
+      return data;
+    }).finally(() => {
+      if (pending.get(key)?.controller === controller) pending.delete(key);
+    });
+    pending.set(key, {controller, promise});
+    return promise;
+  }
+
+  function prefetch(key) {
+    if (!cached(key)) download(key, false).catch(() => {});
+  }
+
+  function cancelRequest(keepKey) {
+    clearTimeout(_timer);
+    _request++;
+    if (currentKey !== keepKey) {
+      pending.get(currentKey)?.controller.abort();
+      pending.delete(currentKey);
+    }
+    currentKey = '';
+  }
+
+  function setLoading(busy) {
+    drawer.setAttribute('aria-busy', String(busy));
+    table.classList.toggle('sd-loading', busy);
+    table.inert = busy;
+  }
+
+  function sortRows() {
+    const value = item => _sort === 'signals' ? (item.signals || []).length : item[_sort];
+    _items.sort((a, b) => {
+      const x = value(a), y = value(b);
+      if (x == null || y == null) return Number(x == null) - Number(y == null);
+      const diff = _sort === 'code' ? String(x).localeCompare(String(y)) : x - y;
+      return (_direction === 'asc' ? diff : -diff) ||
+        String(a.code || a.symbol).localeCompare(String(b.code || b.symbol));
+    });
+  }
+
+  function display(data, resetScroll) {
+    totalMatched = data.totalMatched ?? Infinity;
+    _items = data.items.slice();
+    if (_sort && (_sort === 'signals' || totalMatched <= _items.length)) sortRows();
+    renderOverview(data);
+    renderRows();
+    if (resetScroll) drawer.querySelector('.sd-table-wrap').scrollTop = 0;
+    drawer.querySelector('.sd-count').textContent = '命中 ' + (data.totalMatched ?? '—') + ' 只';
+    const date = new Date(data.updatedAt);
+    drawer.querySelector('.sd-refresh').title = '更新于 ' +
+      (data.updatedAt && !isNaN(date.getTime())
+        ? [date.getHours(), date.getMinutes(), date.getSeconds()].map(n => String(n).padStart(2, '0')).join(':')
+        : '—');
+    setStatus(_items.length ? '' : '暂无匹配股票，请调整筛选条件', false);
+  }
+
+  async function fetchItems(force, size = 100) {
+    const key = queryFor(size);
+    cancelRequest(force ? null : key);
+    currentKey = key;
+    const extending = size === 300 && limit === 100 && !force;
+    const previousTotal = totalMatched;
+    limit = size;
+    const request = _request;
+    if (force) {
+      cache.delete(queryFor(100));
+      cache.delete(queryFor(300));
+    }
+    const hit = !force && cached(key);
+    updatePills();
+    setLoading(!hit);
+    setStatus('', false);
+    if (hit) {
+      display(hit.data, size === 100);
+      if (Date.now() - hit.time <= 20000) return;
+    } else {
+      totalMatched = Infinity;
+    }
+    try {
+      const data = await download(key, force);
+      if (request === _request && currentKey === key) display(data, !hit && size === 100);
     } catch (error) {
-      if (request !== _request) return;
-      const sumEl = drawer.querySelector('.sd-summary');
-      if (sumEl) sumEl.innerHTML = '';
-      drawer.querySelector('.sd-updated').textContent = '更新于 —';
+      if (request !== _request || error.name === 'AbortError' || hit) return;
+      if (extending) {
+        limit = 100;
+        totalMatched = previousTotal;
+        currentKey = queryFor(limit);
+        setStatus('加载更多失败，请重新滚动或刷新', true);
+        return;
+      }
+      currentKey = '';
+      _items = [];
+      renderRows();
+      drawer.querySelector('.sd-count').textContent = '命中 — 只';
+      drawer.querySelector('.sd-refresh').title = '更新于 —';
+      drawer.querySelector('.sd-summary').textContent = '';
       setStatus('选股行情加载失败：' + (error.message || '请稍后重试'), true);
     } finally {
-      if (request === _request) drawer.setAttribute('aria-busy', 'false');
+      if (request === _request) setLoading(false);
     }
   }
 
@@ -589,17 +693,9 @@
       else input.value = '';
     });
 
-    // Reset sector dropdown
-    const sectorSel = drawer.querySelector('.sd-sector-sel');
-    if (sectorSel) sectorSel.value = '';
-
-    // Reset more-presets dropdown
-    const presetSel = drawer.querySelector('.sd-preset-sel');
-    if (presetSel) { presetSel.value = ''; presetSel.classList.remove('on'); }
-
     renderActiveFilters();
-    updatePills();
     renderTableHeader();
+    renderRows();
     fetchItems(false);
   }
 
@@ -607,45 +703,33 @@
 
   function filterChanged(event) {
     const input = event.target;
-
-    // Sector select
-    if (input.classList.contains('sd-sector-sel') && event.type === 'change') {
-      _filters.sector = input.value;
-      renderActiveFilters();
-      clearTimeout(_timer);
-      _request++;
-      _items = [];
-      body.innerHTML = '';
-      setStatus('正在加载选股行情…', false);
-      _timer = setTimeout(function () { fetchItems(false); }, 0);
-      return;
-    }
-
-    // More-presets select
-    if (input.classList.contains('sd-preset-sel') && event.type === 'change' && input.value) {
-      _preset = input.value;
-      _sort = '';
-      updatePills();
-      fetchItems(false);
-      return;
-    }
-
-    // Generic data-filter inputs
-    const filterInput = input.closest('[data-filter]');
-    if (!filterInput) return;
-    if ((filterInput.tagName === 'SELECT' || filterInput.type === 'checkbox')
-        !== (event.type === 'change')) return;
-    if (filterInput.type === 'number' && filterInput.value !== '' && !filterInput.validity.valid) return;
-    _filters[filterInput.dataset.filter] = filterInput.type === 'checkbox'
-      ? filterInput.checked : filterInput.value.trim();
+    if (!input.dataset.filter) return;
+    const search = input.type === 'search';
+    if (input.type === 'number') {
+      if (!['focusout', 'keydown'].includes(event.type) || !input.validity.valid) return;
+    } else if (event.type !== (search ? 'input' : 'change')) return;
+    const key = input.dataset.filter;
+    const value = input.type === 'checkbox' ? input.checked : input.value.trim();
+    if ((_filters[key] ?? '') === value) return;
+    _filters[key] = value;
     renderActiveFilters();
-    clearTimeout(_timer);
-    _request++;
-    _items = [];
-    body.innerHTML = '';
-    setStatus('正在加载选股行情…', false);
-    _timer = setTimeout(function () { fetchItems(false); },
-      filterInput.type === 'search' || filterInput.type === 'number' ? 220 : 0);
+    if (search) {
+      cancelRequest();
+      setLoading(true);
+      _timer = setTimeout(() => fetchItems(false), 250);
+    } else fetchItems(false);
+  }
+
+  function showMenu(open) {
+    const menu = drawer.querySelector('#sdMoreMenu');
+    const button = drawer.querySelector('.sd-more');
+    menu.hidden = !open;
+    button.setAttribute('aria-expanded', String(open));
+    if (open) {
+      const left = button.getBoundingClientRect().left - drawer.getBoundingClientRect().left;
+      menu.style.left = Math.max(0, Math.min(left, drawer.clientWidth - menu.offsetWidth)) + 'px';
+      (menu.querySelector('.on') || menu.querySelector('button')).focus();
+    }
   }
 
   function editable(target) {
@@ -659,6 +743,16 @@
     CS.registerTopAction('screener', () => setOpen(!_open));
     const bottom = document.getElementById('bottomScreenerBtn');
     if (bottom) bottom.addEventListener('click', () => setOpen(!_open));
+    bottom?.addEventListener('mouseenter', () => { if (!_open) prefetch(queryFor(100)); });
+    const wrap = drawer.querySelector('.sd-table-wrap');
+    wrap.addEventListener('scroll', () => {
+      if (_open && currentKey && !table.inert && limit === 100 && _items.length < totalMatched &&
+          wrap.scrollHeight - wrap.scrollTop - wrap.clientHeight <= 200) fetchItems(false, 300);
+    });
+    document.addEventListener('click', event => {
+      if (!drawer.querySelector('#sdMoreMenu').hidden && !event.target.closest('.sd-more')) showMenu(false);
+    });
+    drawer.addEventListener('focusout', filterChanged);
     CS.onEvent('newsDrawerState', state => { if (state && state.open) setOpen(false); });
     CS.onEvent('symbolChanged', highlight);
 
@@ -669,7 +763,7 @@
       const button = event.target.closest('button');
       if (button) {
         if (button.classList.contains('sd-close')) { setOpen(false); return; }
-        if (button.classList.contains('sd-refresh')) { fetchItems(true); return; }
+        if (button.classList.contains('sd-refresh')) { fetchItems(true, limit); return; }
         if (button.classList.contains('sd-reset')) { reset(); return; }
 
         if (button.hasAttribute('data-market')) {
@@ -683,9 +777,10 @@
         if (button.hasAttribute('data-preset')) {
           _preset = button.dataset.preset;
           _sort = '';
-          // Clear the more-presets select when a quick button is clicked
-          const presetSel = drawer.querySelector('.sd-preset-sel');
-          if (presetSel) { presetSel.value = ''; presetSel.classList.remove('on'); }
+          if (button.closest('#sdMoreMenu')) {
+            showMenu(false);
+            drawer.querySelector('.sd-more').focus();
+          }
           fetchItems(false);
           return;
         }
@@ -693,6 +788,14 @@
         if (button.hasAttribute('data-sort')) {
           _direction = _sort === button.dataset.sort && _direction === 'desc' ? 'asc' : 'desc';
           _sort = button.dataset.sort;
+          if (totalMatched <= _items.length && currentKey && !table.inert) {
+            cancelRequest();
+            sortRows();
+            renderRows();
+            updatePills();
+            currentKey = queryFor(limit);
+            return;
+          }
           fetchItems(false);
           return;
         }
@@ -700,14 +803,18 @@
         if (button.hasAttribute('data-view')) {
           if (_viewMode === button.dataset.view) return;
           _viewMode = button.dataset.view;
-          updatePills();
           renderTableHeader();
+          updatePills();
           renderRows();
           return;
         }
 
         // Filter panel toggle
-        if (button.id === 'sdFilterToggle') {
+        if (button.classList.contains('sd-more')) {
+          showMenu(drawer.querySelector('#sdMoreMenu').hidden);
+          return;
+        }
+        if (button.id === 'sdFilterToggle' || button.classList.contains('sd-done')) {
           _filterPanelOpen = !_filterPanelOpen;
           const panel = document.getElementById('sdFilterPanel');
           if (panel) panel.hidden = !_filterPanelOpen;
@@ -722,6 +829,12 @@
 
     // Enter / Space on table rows
     drawer.addEventListener('keydown', event => {
+      if (event.key === 'Enter' && event.target.type === 'number') filterChanged(event);
+      if (event.key === 'Escape' && !drawer.querySelector('#sdMoreMenu').hidden) {
+        showMenu(false);
+        drawer.querySelector('.sd-more').focus();
+        event.preventDefault();
+      }
       const row = event.target.closest('.sd-row');
       if (row && (event.key === 'Enter' || event.key === ' ')) {
         event.preventDefault();
@@ -743,11 +856,11 @@
             '.symbol-search-modal,[role="dialog"],#intervalPopover,.workspace-popover,.wl-popup'))
             .some(el => el.getClientRects().length)) return;
       if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return;
-      if (!_items.length || event.target.closest('.sd-handle')) return;
+      if (!currentKey || table.inert || !drawer.querySelector('#sdMoreMenu').hidden || !_items.length || event.target.closest('.sd-handle')) return;
       event.preventDefault();
       event.stopPropagation();
       const active = typeof CS.getActiveSymbol === 'function' ? CS.getActiveSymbol() : _selected;
-      const index = _items.findIndex(item => item.symbol === active);
+      const index = rowIndices.get(active) ?? -1;
       const next = index < 0
         ? (event.key === 'ArrowDown' ? 0 : _items.length - 1)
         : Math.max(0, Math.min(_items.length - 1, index + (event.key === 'ArrowDown' ? 1 : -1)));
